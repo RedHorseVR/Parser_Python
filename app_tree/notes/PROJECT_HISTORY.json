@@ -1,6 +1,6 @@
 {
   "started_with": "Z_2.17.2",
-  "last_upgraded_to": "Z_2.19.44",
+  "last_upgraded_to": "Z_2.19.102",
   "events": [
     {
       "when": "2026-11-21T13:46:08-06:00",
@@ -131,6 +131,86 @@
       "when": "2026-11-25T14:03:28-06:00",
       "zygote": "Z_2.19.44",
       "what": "Opened with Zygote Z_2.19.44 (before: Z_2.19.42; forward)"
+    },
+    {
+      "when": "2026-11-25T22:43:14-06:00",
+      "zygote": "Z_2.19.45",
+      "what": "Opened with Zygote Z_2.19.45 (before: Z_2.19.44; forward)"
+    },
+    {
+      "when": "2026-11-26T01:27:10-06:00",
+      "zygote": "Z_2.19.46",
+      "what": "Opened with Zygote Z_2.19.46 (before: Z_2.19.45; forward)"
+    },
+    {
+      "when": "2026-11-26T10:48:39-06:00",
+      "zygote": "Z_2.19.48",
+      "what": "Opened with Zygote Z_2.19.48 (before: Z_2.19.46; forward)"
+    },
+    {
+      "when": "2026-11-27T08:42:17-06:00",
+      "zygote": "Z_2.19.59",
+      "what": "Opened with Zygote Z_2.19.59 (before: Z_2.19.48; forward)"
+    },
+    {
+      "when": "2026-11-27T15:47:32-06:00",
+      "zygote": "Z_2.19.61",
+      "what": "Opened with Zygote Z_2.19.61 (before: Z_2.19.59; forward)"
+    },
+    {
+      "when": "2026-11-28T08:19:33-06:00",
+      "zygote": "Z_2.19.64",
+      "what": "Opened with Zygote Z_2.19.64 (before: Z_2.19.61; forward)"
+    },
+    {
+      "when": "2026-11-28T09:47:08-06:00",
+      "zygote": "Z_2.19.65",
+      "what": "Opened with Zygote Z_2.19.65 (before: Z_2.19.64; forward)"
+    },
+    {
+      "when": "2026-11-28T11:00:26-06:00",
+      "zygote": "Z_2.19.67",
+      "what": "Opened with Zygote Z_2.19.67 (before: Z_2.19.65; forward)"
+    },
+    {
+      "when": "2026-11-28T12:17:03-06:00",
+      "zygote": "Z_2.19.70",
+      "what": "Opened with Zygote Z_2.19.70 (before: Z_2.19.67; forward)"
+    },
+    {
+      "when": "2026-11-28T12:22:58-06:00",
+      "zygote": "Z_2.19.70",
+      "what": "License settings saved"
+    },
+    {
+      "when": "2026-11-28T20:51:00-06:00",
+      "zygote": "Z_2.19.79",
+      "what": "Opened with Zygote Z_2.19.79 (before: Z_2.19.70; forward)"
+    },
+    {
+      "when": "2026-11-29T01:43:46-06:00",
+      "zygote": "Z_2.19.83",
+      "what": "Opened with Zygote Z_2.19.83 (before: Z_2.19.79; forward)"
+    },
+    {
+      "when": "2026-11-29T02:56:38-06:00",
+      "zygote": "Z_2.19.84",
+      "what": "Opened with Zygote Z_2.19.84 (before: Z_2.19.83; forward)"
+    },
+    {
+      "when": "2026-11-29T14:33:25-06:00",
+      "zygote": "Z_2.19.89",
+      "what": "Opened with Zygote Z_2.19.89 (before: Z_2.19.84; forward)"
+    },
+    {
+      "when": "2026-11-29T22:08:41-06:00",
+      "zygote": "Z_2.19.92",
+      "what": "Opened with Zygote Z_2.19.92 (before: Z_2.19.89; forward)"
+    },
+    {
+      "when": "2026-12-01T01:20:25-06:00",
+      "zygote": "Z_2.19.102",
+      "what": "Opened with Zygote Z_2.19.102 (before: Z_2.19.92; forward)"
     }
   ]
 }

@@ -1,5 +1,5 @@
 """The code window: read-only source files in tabs, with line numbers. Click a line number to set or clear a breakpoint (a red circle); the line the
-debugger stopped on has an arrow and a coloured band. One tab per file, named with the file name (the parent folder is added only when two tabs
+debugger stopped on has an arrow and a colored band. One tab per file, named with the file name (the parent folder is added only when two tabs
 would read the same, a long name is shortened in the middle with …, the full path shows when the mouse rests on the tab)."""
 import os
 from pathlib import Path

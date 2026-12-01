@@ -1,13 +1,14 @@
-"""The pieces of the shell tabs in the bottom panel: the tab bar that paints a shell's colour pair, the page a shell lives on, the box that
+"""The pieces of the shell tabs in the bottom panel: the tab bar that paints a shell's color pair, the page a shell lives on, the box that
 renames a tab in place, and the tab widget that holds them. No process is started here: a shell starts only when the window's code calls
 `ShellPage.show_view(...)` from a button press (the plus tab, or the Start button of a tab brought back on opening a project)."""
 import functools
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen
-from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget
 
 from functional import core
+from ui_ux.tool_row import ToolRow
 
 PLUS = 'plus'                                                      # the tab data of the "+" tab that makes the next shell
 
@@ -44,8 +45,8 @@ class RenameEdit(QLineEdit):
 
 
 class ShellTabBar(QTabBar):
-    """A tab bar whose shell tabs show their colour pair (background and text chosen together, so the name always reads). A tab's data is the
-    index of its colour pair (a whole number), PLUS for the "+" tab, nothing for Log and Console."""
+    """A tab bar whose shell tabs show their color pair (background and text chosen together, so the name always reads). A tab's data is the
+    index of its color pair (a whole number), PLUS for the "+" tab, nothing for Log and Console."""
     rename_wanted = Signal(int)                                    # a click on the name of the tab that was already the shown one
     menu_wanted = Signal(int, QPoint)                              # right-click on a shell tab (index, where on screen)
     tear_wanted = Signal(int, QPoint)                              # a shell tab was dragged off the bar (index, where on screen)
@@ -112,7 +113,7 @@ class ShellTabBar(QTabBar):
             painter.fillRect(rect, QColor(back))
             painter.setPen(QColor(text))
             font = painter.font()
-            font.setBold(True)                                     # bold everywhere: plain text was hard to read on some colours
+            font.setBold(True)                                     # bold everywhere: plain text was hard to read on some colors
             painter.setFont(font)
             painter.drawText(rect.adjusted(8, 0, -24, 0), int(Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine), self.tabText(index))
             if index == self.currentIndex():
@@ -132,7 +133,7 @@ class ShellPage(QWidget):
         self.setObjectName('consolepage')
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.view = None
-        self.look = None                                           # (background, text) of the tab's colour pair
+        self.look = None                                           # (background, text) of the tab's color pair
         self.layout_box = QVBoxLayout(self)
         self.layout_box.setContentsMargins(0, 0, 0, 0)
         self.start_button = QPushButton('Start shell')
@@ -141,7 +142,7 @@ class ShellPage(QWidget):
         self.layout_box.addWidget(self.start_button, 0, Qt.AlignCenter)
 
     def set_look(self, background, text):
-        """The page and its terminal take the tab's colours, so the shell you are in is plain to see."""
+        """The page and its terminal take the tab's colors, so the shell you are in is plain to see."""
         self.look = (background, text)
         self.setStyleSheet(f'#consolepage {{ background: {background}; }}')
         if self.view is not None:
@@ -167,7 +168,7 @@ class ShellPage(QWidget):
 
 
 class TabGhost(QLabel):
-    """The tab as it is carried while the mouse is down: a small coloured label that follows the pointer."""
+    """The tab as it is carried while the mouse is down: a small colored label that follows the pointer."""
 
     def __init__(self, name, look):
         super().__init__(name, None, Qt.ToolTip | Qt.FramelessWindowHint)
@@ -180,7 +181,7 @@ class TabGhost(QLabel):
 
 
 class ShellWindow(QWidget):
-    """A shell page torn away from the tabs: a window of its own with the same colours. The shell inside keeps running. Dropping the window
+    """A shell page torn away from the tabs: a window of its own with the same colors. The shell inside keeps running. Dropping the window
     back on the tab bar (let go of the title bar over it) or minimizing it puts the page back among the tabs; closing it ends the shell."""
     dock_wanted = Signal()
     close_wanted = Signal()
@@ -224,6 +225,50 @@ class BottomTabs(QTabWidget):
         self.setTabBar(self.tab_bar)
         self.plus_page = QWidget()
         self.rename_box = None
+        self.pages_stack = self.findChild(QStackedWidget)          # the stack of the pages (the tab widget's own); the row of bars goes above it
+        self.tools = None                                          # the stack of the bars (one ToolRow per tab), full width under the tab names
+        self.placed = None                                         # where the pages' stack was put last (a layout of Qt puts it back: then the rows are made again)
+
+    def set_tools(self, tools):
+        """The stack of grey bars goes under the tab names, over the full width. The page of the tab starts under it."""
+        self.tools = tools
+        tools.setParent(self)
+        tools.show()
+        self.place_tools()
+
+    def place_tools(self):
+        """The tab widget lays out its pages by itself: right after that, the bar row is cut out of the top of the pages' area."""
+        if self.tools is None or self.pages_stack is None:
+            return
+        area = self.pages_stack.geometry()
+        if self.placed is not None and area == self.placed:
+            return                                                 # already cut: Qt did not lay out again
+        height = ToolRow.bar_height()
+        self.tools.setGeometry(area.x(), area.y(), area.width(), height)
+        self.pages_stack.setGeometry(area.x(), area.y() + height, area.width(), max(0, area.height() - height))
+        self.placed = self.pages_stack.geometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.place_tools()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.place_tools()
+
+    def tabInserted(self, index):
+        super().tabInserted(index)
+        self.place_tools()
+
+    def tabRemoved(self, index):
+        super().tabRemoved(index)
+        self.place_tools()
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() in (QEvent.LayoutRequest, QEvent.StyleChange, QEvent.PolishRequest):
+            self.place_tools()
+        return handled
 
     def add_plus(self):
         index = self.addTab(self.plus_page, '+')
@@ -235,7 +280,7 @@ class BottomTabs(QTabWidget):
         return [self.widget(at) for at in range(self.count()) if isinstance(self.widget(at), ShellPage)]
 
     def add_shell_page(self, page, name, color, close_button):
-        """Put a shell page before the "+" tab, in its colour pair, with its close button."""
+        """Put a shell page before the "+" tab, in its color pair, with its close button."""
         index = self.insertTab(self.indexOf(self.plus_page), page, name)
         self.set_color(page, color)
         self.tab_bar.setTabButton(index, QTabBar.RightSide, close_button)
@@ -251,7 +296,7 @@ class BottomTabs(QTabWidget):
         self.tab_bar.update()
 
     def take_shell_page(self, page):
-        """Take a shell page out of the tabs without ending it (it goes to a window of its own). Returns (name, colour)."""
+        """Take a shell page out of the tabs without ending it (it goes to a window of its own). Returns (name, color)."""
         index = self.indexOf(page)
         name, color = self.tabText(index), self.tab_bar.tabData(index)
         self.removeTab(index)
@@ -291,7 +336,7 @@ class BottomTabs(QTabWidget):
 
 
 def close_button():
-    """The small X of a shell tab (its look comes with the tab's colours)."""
+    """The small X of a shell tab (its look comes with the tab's colors)."""
     button = QToolButton()
     button.setText('✕')
     button.setAutoRaise(True)

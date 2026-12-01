@@ -20,7 +20,7 @@ LANGUAGE = 'language'
 SHELF = core.zpath(core.ZYGOTE_ROOT, 'assets', LANGUAGE)
 DEBUGGER_KEYS = ('program', 'start', 'prompt', 'position', 'step_over', 'step_into', 'continue', 'set_breakpoint', 'clear_breakpoint', 'finished', 'quit')
 JUMP = re.compile(r'\x1b\[\d*;?\d*[Hf]')                              # a terminal that redraws its screen moves the cursor instead of ending a line
-ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07')          # colour and cursor codes a terminal program prints
+ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07')          # color and cursor codes a terminal program prints
 
 
 class Bundle:

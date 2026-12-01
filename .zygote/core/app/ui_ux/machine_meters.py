@@ -1,5 +1,5 @@
 """The computer's meters as one piece: CPU memory bar, GPU memory bar, and the GPU and CPU load meters. Starts reading only while it is shown (one
-timer, library calls only). The AI panel has its own copy of this wiring because it also colours the GPU bar per loaded model; folding the two
+timer, library calls only). The AI panel has its own copy of this wiring because it also colors the GPU bar per loaded model; folding the two
 into this one is pinned."""
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget

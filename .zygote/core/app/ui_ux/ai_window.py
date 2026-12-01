@@ -40,7 +40,7 @@ class AIWindow(QWidget):
         self.rows = []
         self.uses = {}                                      # model name -> {text, image, analysis}
         self.load_order = []                                # the loaded models, first loaded first
-        self.model_colors = {}                              # model name -> index of its colour pair (the table cell and the bar segment match)
+        self.model_colors = {}                              # model name -> index of its color pair (the table cell and the bar segment match)
         self.gpu_state = None                               # {'names', 'total', 'used', 'load'} (MiB, percent); None = not known
         self.cpu = system.CpuMeter()
         self.health_pending = False
@@ -107,7 +107,7 @@ class AIWindow(QWidget):
         self.cpu_label = QLabel('CPU memory')
         self.cpu_bar = SegmentBar()
         self.gpu_names = QLabel()
-        self.memory = SegmentBar()                          # the GPU memory: one colour per loaded model, grey for the rest
+        self.memory = SegmentBar()                          # the GPU memory: one color per loaded model, grey for the rest
         for widget in (self.cpu_label, self.cpu_bar, self.gpu_names, self.memory):
             bars.addWidget(widget)
         monitor.addLayout(bars, 1)
@@ -277,7 +277,7 @@ class AIWindow(QWidget):
         self.draw_gpu()
 
     def draw_gpu(self):
-        """The GPU memory strip: a colour for each loaded model (the same colour as in the table), grey for what else uses the memory."""
+        """The GPU memory strip: a color for each loaded model (the same color as in the table), grey for what else uses the memory."""
         state = self.gpu_state
         if state is None or not state['total'] or state['used'] is None:
             self.memory.set_parts([], 0, 'memory unknown')
@@ -345,7 +345,7 @@ class AIWindow(QWidget):
         self.say(' · '.join(parts))
 
     def update_load_order(self, resident):
-        """Keep the order the models were loaded in (first loaded first), and give each its colour pair until it is unloaded."""
+        """Keep the order the models were loaded in (first loaded first), and give each its color pair until it is unloaded."""
         resident = [name for name in resident if name]
         self.load_order = [name for name in self.load_order if name in resident] + [name for name in resident if name not in self.load_order]
         self.model_colors = {name: color for name, color in self.model_colors.items() if name in self.load_order}
@@ -548,7 +548,7 @@ class AIWindow(QWidget):
             self.say(f'The model did not answer: {data}')
             return
         text = str(data.get('response', ''))
-        if recycled:                                        # the new answer goes under the old one, with a banner in another colour
+        if recycled:                                        # the new answer goes under the old one, with a banner in another color
             self.answer.appendHtml(f'<p style="color:#5aa9ff"><b>── {model}, answering "{prompt}" about the text above ──</b></p>')
             self.answer.appendPlainText(text)
         else:

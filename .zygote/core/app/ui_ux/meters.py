@@ -1,4 +1,4 @@
-"""The LED-strip meters of the AI panel: a horizontal bar made of segments in colours (one colour per loaded model), and a small vertical
+"""The LED-strip meters of the AI panel: a horizontal bar made of segments in colors (one color per loaded model), and a small vertical
 load meter. They only draw what they are given; nothing here reads the computer."""
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
@@ -23,7 +23,7 @@ class SegmentBar(QWidget):
         self.update()
 
     def segment_colors(self):
-        """One colour (or None = off) per segment, from the parts, so that the lit segments add up to the used share."""
+        """One color (or None = off) per segment, from the parts, so that the lit segments add up to the used share."""
         colors = [None] * self.SEGMENTS
         if not self.total:
             return colors
@@ -42,7 +42,7 @@ class SegmentBar(QWidget):
         for number, color in enumerate(self.segment_colors()):
             painter.fillRect(QRectF(number * width + 1, 1, max(width - 2, 1), self.height() - 2), QColor(color) if color else OFF)
         painter.setPen(QColor('#000000'))
-        for shift in (-1, 1):                               # a dark edge so the white text reads on any segment colour
+        for shift in (-1, 1):                               # a dark edge so the white text reads on any segment color
             painter.drawText(QRectF(shift, 0, self.width(), self.height()), int(Qt.AlignCenter), self.text)
             painter.drawText(QRectF(0, shift, self.width(), self.height()), int(Qt.AlignCenter), self.text)
         painter.setPen(QColor('#ffffff'))

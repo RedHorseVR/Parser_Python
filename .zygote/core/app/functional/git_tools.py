@@ -48,9 +48,10 @@ def git_path():
     return found
 
 
-def run(project, args, timeout=60):
+def run(project, args, timeout=60, env=None):
     """One git command in the project. Returns its output; raises with git's own words when it refuses."""
-    done = subprocess.run([git_path(), '-C', str(project)] + list(args), capture_output=True, text=True, timeout=timeout, encoding='utf-8', errors='replace')
+    done = subprocess.run([git_path(), '-C', str(project)] + list(args), capture_output=True, text=True, timeout=timeout, encoding='utf-8', errors='replace',
+                          env=None if env is None else dict(os.environ, **env))
     text = (done.stdout + done.stderr).strip()
     if done.returncode != 0:
         raise core.ZygoteError(f'git {" ".join(args)} said (exit {done.returncode}): {text or "nothing"}')
@@ -109,3 +110,40 @@ def undo_step(project, step):
     if step['kind'] == 'checkout':
         return run(project, ['switch', '-'])
     return run(project, ['reset', '--hard', 'HEAD@{1}'])
+
+
+REMOTE = 'origin'                                             # the one remote Zygote sets (more can be added with git itself)
+REMOTE_URL = re.compile(r'\[remote "%s"\][^\[]*?^\s*url\s*=\s*(\S.*?)\s*$' % REMOTE, re.MULTILINE | re.DOTALL)
+
+
+def remote_url(project):
+    """The address of the remote, read from the repository's own config file (no program is started: the menu asks this every time it is drawn). '' = none."""
+    config = Path(project) / '.git' / 'config'
+    if not config.is_file():
+        return ''
+    found = REMOTE_URL.search(config.read_text(encoding='utf-8', errors='replace'))
+    return found.group(1) if found else ''
+
+
+def init_repo(project):
+    """Make a repository in the project folder (no file of the project is changed; the first branch is main)."""
+    if core.has_git(project):
+        raise core.ZygoteError('This project already has a .git folder.')
+    return run(project, ['init', '-b', 'main'])
+
+
+def set_remote(project, url):
+    """Set (or change) the address the project pushes to. An empty address removes it."""
+    url = (url or '').strip()
+    had = bool(remote_url(project))
+    if not url:
+        return run(project, ['remote', 'remove', REMOTE]) if had else ''
+    return run(project, ['remote', 'set-url' if had else 'add', REMOTE, url])
+
+
+def push(project):
+    """Send the commits to the remote (the current branch; the first push also makes it the branch's upstream). One git call. It never asks in a terminal: a sign-in the
+    credential manager does not hold is a refusal in git's own words."""
+    if not remote_url(project):
+        raise core.ZygoteError('No remote address is set. Set it in Git > Git settings….')
+    return run(project, ['push', '-u', REMOTE, 'HEAD'], timeout=180, env={'GIT_TERMINAL_PROMPT': '0'})

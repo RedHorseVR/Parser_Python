@@ -24,6 +24,12 @@ TO CONFIRM BEFORE A PUBLIC RELEASE (source pack known or guessed from the file; 
 ZYGOTE'S OWN FOLDER PICTURES (app_tree.png, bricks.png, deploy.png, extras.png, source.png, start_here.png, project-rings.png, zygote.png, zygote.ico)
   Collected from Icon Scout; the terms of the download were not read. Confirm before a public release.
 
+THE HARD HAT OF THE "UNDER CONSTRUCTION" TOAST (under_construction.png)
+  image: Flaticon.com
+  Black line drawing of a hard hat over a gear, made transparent and scaled to 128 px. Flaticon license summary (read Nov 26 2026): commercial and personal projects, digital or
+  printed media, unlimited and perpetual use, anywhere in the world, modifications and derived works allowed. Attribution is asked: close to where the picture is used, or in
+  the credits section when that is not possible. This file is that credits section, and it travels with every Zygote ZIP and installation: keep it with the picture.
+
 LEFT OUT ON PURPOSE: company logos (Salesforce, ownCloud, Soundcharts, TestRail, React) and a Rubik's-cube picture: trademarks.
 
 PACK NOTICES
@@ -46,3 +52,9 @@ PACK NOTICES
   INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY
   DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION
   WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+  Chatbot bar pictures (get_zip.svg, build_mode.svg, send_zip.svg): drawn by hand for Zygote, from Luis's prototypes. (c) Luis R. Lopez (RedHorseVR). All rights reserved.
+
+splash.png, splash_original.png: the picture behind the About screen and the start-up splash (a man at a flow chart on a glass panel, a robot at a laptop), supplied by Luis R. Lopez on 2026-11-27. splash_original.png is as sent (the robot's chest says LLM); splash.png has "AI-LLM" drawn on the chest. Credit the maker here when it is known.
+
+  Download (Download.svg / Download.ico in the icon set, downloads.png for the downloads folder): drawn by Luis R. Lopez (RedHorseVR) for Zygote. (c) Luis R. Lopez (RedHorseVR). All rights reserved.

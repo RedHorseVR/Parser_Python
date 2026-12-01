@@ -17,7 +17,7 @@ def make_screen_class():
     from termqt import Terminal
 
     class Screen(Terminal):
-        theme = None                                                       # (background, text) colours, or None = termqt's own
+        theme = None                                                       # (background, text) colors, or None = termqt's own
         reports_left = 0                                                   # cursor-position answers the shell may still get (see report_cursor_pos)
         dropped_reports = 0
 
@@ -57,7 +57,7 @@ def make_screen_class():
             self.update()
 
         def set_theme(self, background, text):
-            """Show the screen in a colour pair. termqt paints white on black; at display time grey levels are mapped between the pair (black
+            """Show the screen in a color pair. termqt paints white on black; at display time grey levels are mapped between the pair (black
             -> background, white -> text, anti-aliasing in between), so cursor, selection and old text follow too."""
             self.theme = (QColor(background), QColor(text))
             palette = self.palette()
@@ -158,6 +158,17 @@ class View(TerminalView):
         self.io = None
         self._ended.connect(self.program_ended)
 
+    def text_size(self):
+        return self.screen.font_size
+
+    def set_text_size(self, size):
+        """Put the text at this size (the same as Ctrl + wheel steps)."""
+        self.screen.zoom(int(size) - self.screen.font_size)
+
+    def line_height(self):
+        """The height of one text line now (pixels): the bottom area never goes smaller than its strip plus one such line."""
+        return int(self.screen.line_height)
+
     def size(self):
         """(rows, columns) the screen shows now. termqt calls the length of a row `row_len` (= columns) and of a column `col_len` (= rows)."""
         return max(self.screen.col_len, 1), max(self.screen.row_len, 1)
@@ -182,8 +193,14 @@ class View(TerminalView):
         self.output.emit(data.decode('utf-8', 'replace') if isinstance(data, bytes) else data)
 
     def to_program(self, data):
-        if self.io is not None:
+        """Typed keys go to the program. A key pressed after the program ended (or in the moment it ends) has nowhere to go: it is dropped. The end itself is already said
+        (a line in the Console and one in the Log); a key must never raise an error window (Ctrl+C pressed fast, Z 2.19.49 test)."""
+        if self.io is None or not self.io.is_alive():
+            return
+        try:
             self.io.write(data)
+        except (EOFError, OSError):
+            pass
 
     def resized(self, rows, cols):
         if self.io is not None and self.io.is_alive():              # an ended program has no screen size to tell (its pty is closed)
@@ -196,7 +213,10 @@ class View(TerminalView):
         if self.io is not None and self.io.is_alive():
             self.io.terminate(force)
 
+    ENDED_LINE = '\r\n[The program ended (exit code {code}).]\r\n'
+
     def program_ended(self, code):
+        self.screen.stdout((self.ENDED_LINE.format(code=code if code >= 0 else 'unknown')).encode('utf-8'))      # a blinking cursor never looks alive when the program is gone
         self.finished.emit(code)
 
     def is_running(self):

@@ -139,7 +139,7 @@ class PanelWindow(QWidget):
 
     @staticmethod
     def style_for(colors):
-        """The project's look: only the colours it names ('background', 'text', 'button', 'field'); nothing else is restyled."""
+        """The project's look: only the colors it names ('background', 'text', 'button', 'field'); nothing else is restyled."""
         rules = []
         if 'background' in colors:
             rules.append(f'QWidget {{ background: {colors["background"]}; }}')

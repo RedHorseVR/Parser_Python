@@ -1,13 +1,13 @@
-"""Syntax colours for the code window. One Language per kind of file (its extensions and its token rules); a Highlighter paints a document with one.
+"""Syntax colors for the code window. One Language per kind of file (its extensions and its token rules); a Highlighter paints a document with one.
 Python and Windows batch are the baseline. More languages are added with register(Language(...)) - the rules are plain regular expressions per token
-kind, and the colours are one table (COLOURS) that set_colour() changes, so VFlow's language and colour settings can feed both later."""
+kind, and the colors are one table (COLOURS) that set_colour() changes, so VFlow's language and color settings can feed both later."""
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
 
-COLOURS = {                                                         # token kind -> colour (the dark theme's usual Python colours)
+COLOURS = {                                                         # token kind -> color (the dark theme's usual Python colors)
     'keyword': '#569cd6', 'builtin': '#4ec9b0', 'string': '#ce9178', 'comment': '#6a9955', 'number': '#b5cea8',
     'decorator': '#dcdcaa', 'label': '#c586c0', 'variable': '#9cdcfe',
 }
@@ -67,12 +67,12 @@ def register(language):
 
 
 def language_for(path):
-    """The Language of a file by its extension, or None (the file is shown in plain colours)."""
+    """The Language of a file by its extension, or None (the file is shown in plain colors)."""
     return LANGUAGES.get(Path(str(path)).suffix.lower())
 
 
-def set_colour(kind, colour):
-    COLOURS[kind] = colour
+def set_colour(kind, color):
+    COLOURS[kind] = color
 
 
 class Scanner:
@@ -105,13 +105,13 @@ class Highlighter(QSyntaxHighlighter):
         self.language = language
         self.scanner = Scanner(language)
         self.formats = {}
-        for kind, colour in COLOURS.items():
-            self.formats[kind] = self.make_format(colour)
+        for kind, color in COLOURS.items():
+            self.formats[kind] = self.make_format(color)
 
     @staticmethod
-    def make_format(colour):
+    def make_format(color):
         one = QTextCharFormat()
-        one.setForeground(QColor(colour))
+        one.setForeground(QColor(color))
         return one
 
     def paint(self, start, end, kind):

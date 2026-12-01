@@ -216,7 +216,7 @@ class DebugControl:
         self.waiting, self.queue = False, []
         self.read_one = self.warned = False
         self.open_source(entry)
-        if not self.window.run_in_console(words, f'debug: {" ".join(words)}'):
+        if not self.window.run_in_console(words, f'debug: {" ".join(words)}', f'Running {entry.name}'):
             self.bundle = self.reader = None
             return
         self.live, self.first = True, key

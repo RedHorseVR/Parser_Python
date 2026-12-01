@@ -7,7 +7,7 @@
     screen_text()         the text on the screen now (what a person would read): lets a search, a test or later an MCP tool read it
     is_running()          True while the program lives
     is_busy()             True while a program runs INSIDE the shell (False: idle at its prompt). When it cannot be told: True.
-    set_colors(back, text)  show the screen in these two '#rrggbb' colours (optional: a terminal that cannot do it keeps its own)
+    set_colors(back, text)  show the screen in these two '#rrggbb' colors (optional: a terminal that cannot do it keeps its own)
 
 Signals: `started()` after the program began; `finished(int)` with its exit code (-1 when the code is unknown) after it ended;
 `output(str)` with what the program printed (every chunk, in the window's thread): the debugger reads where the program stopped from it."""
@@ -43,6 +43,15 @@ class TerminalView(QWidget):
 
     def set_colors(self, background, text):
         pass
+
+    def text_size(self):
+        raise NotImplementedError
+
+    def set_text_size(self, size):
+        raise NotImplementedError
+
+    def line_height(self):
+        raise NotImplementedError
 
     def refit(self):
         pass

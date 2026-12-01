@@ -14,5 +14,14 @@
       "args": "test_files/test.py"
     }
   },
-  "icon": "app_tree/assets/icons/Gear-Up.ico"
+  "icon": "app_tree/assets/icons/Gear-Up.ico",
+  "license": {
+    "developer": "Luis R. Lopez",
+    "developer_copyright": true,
+    "organization": "RedHorseVR",
+    "organization_copyright": true,
+    "year": "2026",
+    "type": "Custom",
+    "file": "LICENSE"
+  }
 }

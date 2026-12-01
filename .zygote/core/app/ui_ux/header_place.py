@@ -9,14 +9,15 @@ from PySide6.QtCore import QEvent, QObject
 class HeaderPlace(QObject):
     GAP = 10          # space between the block and its neighbours, in pixels
 
-    def __init__(self, bar, title, date, icon):
+    def __init__(self, bar, title, date, icon, strip=None):
         super().__init__(bar)
+        self.strip = strip                              # the message strip: under the toolbar buttons, left of the title block
         self.bar = bar
         self.title = title
         self.date = date
         self.icon = icon
         self.busy = False                               # place() moves things that send events back to it
-        for widget in (title, date, icon):
+        for widget in (title, date, icon) + ((strip,) if strip is not None else ()):
             widget.setParent(bar)
             widget.show()
         bar.installEventFilter(self)
@@ -73,5 +74,18 @@ class HeaderPlace(QObject):
             wanted = max(wanted, y + title_h)
         self.title.move(x, y)
         self.title.raise_()
+        self.place_strip(buttons_h, x, y)
         if bar.minimumHeight() != wanted or bar.maximumHeight() != wanted:
             bar.setFixedHeight(wanted)
+
+    def place_strip(self, buttons_h, title_x, title_y):
+        """The strip sits under the buttons, from the left edge to the title block; it is hidden when the title block was slid under the buttons or the room is too small."""
+        if self.strip is None:
+            return
+        top = buttons_h + self.GAP // 2
+        room = title_x - self.GAP - self.GAP // 2
+        height = self.strip.sizeHint().height()
+        fits = title_y == 0 and room >= 60 and top + height <= self.bar.height()
+        self.strip.setVisible(fits)
+        if fits:
+            self.strip.setGeometry(self.GAP // 2, top, room, height)

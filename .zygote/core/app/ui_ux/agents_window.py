@@ -95,7 +95,7 @@ class AgentsWindow(QWidget):
         self.setWindowTitle('Zygote — AI agents')
         self.resize(1000, 900)
         layout = QVBoxLayout(self)
-        note = QLabel('Only the Project starter agent is built (double-click it). The grey ones are planned. They all use the model of AI > AI settings.')
+        note = QLabel('Only the Project starter agent is built (double-click it). The grey ones are planned. They all use the model of Project settings > Chatbot settings > LLM settings.')
         note.setObjectName('dim')
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -130,7 +130,7 @@ class AgentsWindow(QWidget):
         self.refresh_button = QPushButton('Refresh')
         self.refresh_button.setToolTip('Ask Ollama again which models it has and which one is in the GPU')
         self.load_button = QPushButton('Load')
-        self.load_button.setToolTip('Put the chosen model into the GPU (it stays there until it is unloaded in AI > AI settings)')
+        self.load_button.setToolTip('Put the chosen model into the GPU (it stays there until it is unloaded in Project settings > Chatbot settings > LLM settings)')
         self.loaded_label = QLabel('')
         model_row = QWidget()
         model_layout = QHBoxLayout(model_row)
@@ -294,7 +294,7 @@ class AgentsWindow(QWidget):
 
     def got_models(self, ok, data):
         if not ok:
-            self.say(f'Ollama did not answer ({data}). Start it and load the model in AI > AI settings, then press Run.', bad=True)
+            self.say(f'Ollama did not answer ({data}). Start it and load the model in Project settings > Chatbot settings > LLM settings, then press Run.', bad=True)
             return
         names = [entry.get('name') or entry.get('model') for entry in (data or {}).get('models') or []]
         keep = self.model_box.currentText()
@@ -384,7 +384,7 @@ class AgentsWindow(QWidget):
         self.agent_list.setCurrentRow(next(row for row, agent in enumerate(AGENTS) if agent['name'] == STARTER))
         model = self.model_box.currentText().strip()
         if not model:
-            self.say('Choose or type the model first (pull one in AI > AI settings if the list is empty).', bad=True)
+            self.say('Choose or type the model first (pull one in Project settings > Chatbot settings > LLM settings if the list is empty).', bad=True)
             return
         if self.folder is None:
             self.say('Choose the folder to read first.', bad=True)
@@ -405,7 +405,7 @@ class AgentsWindow(QWidget):
         if not ok:
             run, self.run = self.run, None
             self.set_running(False)
-            self.say(f'The model could not be loaded: {data}. Is Ollama running? (AI > AI settings)', bad=True)
+            self.say(f'The model could not be loaded: {data}. Is Ollama running? (Project settings > Chatbot settings > LLM settings)', bad=True)
             return
         self.run.start()
 

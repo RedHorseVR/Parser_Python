@@ -1,0 +1,41 @@
+{
+  "note": "The chatbots the first-run page of the Chatbot tab offers (Zygote does not connect to any of them itself: it opens the address in its own web page). 'first' is the one chosen at the start. Add a line to add a chatbot: no build is needed. The address is the page where a signed-out person sees the sign-in. Check each address and its free plan yourself: they change.",
+  "first": "Claude",
+  "chatbots": [
+    {
+      "name": "Claude",
+      "url": "https://claude.ai/login",
+      "free": "free plan"
+    },
+    {
+      "name": "ChatGPT",
+      "url": "https://chatgpt.com/",
+      "free": "free plan"
+    },
+    {
+      "name": "Gemini",
+      "url": "https://gemini.google.com/app",
+      "free": "free plan"
+    },
+    {
+      "name": "Grok",
+      "url": "https://grok.com/",
+      "free": "free plan"
+    },
+    {
+      "name": "Copilot",
+      "url": "https://copilot.microsoft.com/",
+      "free": "free"
+    },
+    {
+      "name": "Le Chat (Mistral)",
+      "url": "https://chat.mistral.ai/chat",
+      "free": "free plan"
+    },
+    {
+      "name": "DeepSeek",
+      "url": "https://chat.deepseek.com/",
+      "free": "free"
+    }
+  ]
+}

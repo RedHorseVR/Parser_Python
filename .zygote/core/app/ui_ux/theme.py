@@ -24,7 +24,8 @@ class Theme:
     SACRED_HUE = 205                     # the yellow of a folder icon becomes this blue (0..359)
     WORK_HUE = 120                       # ... and this green for the folders the person works on
     mode = DEFAULT
-    outer = None                         # the person's colour for the outer container (menu bar, toolbar, frame): one colour in both themes
+    outer = None                         # the person's color for the outer container (menu bar, toolbar, frame): one color in both themes
+    texts = dict.fromkeys(('menu_text', 'title_text', 'dialog_text'))      # Z 2.19.89: the person's colors of the words (None = the theme's own): menu and title text, title text, dialog text
     SACRED_TEXT = MODES[DEFAULT]['sacred']      # names of folders a build ZIP never overwrites: tree, icon view and log
     WORK_TEXT = MODES[DEFAULT]['work']          # names of the files and folders the person works on (not Zygote's own structure)
     STYLE = ''
@@ -34,20 +35,33 @@ class Theme:
         colors = cls.MODES[cls.mode]
         return dict(colors, window=cls.outer) if cls.outer else colors
 
+    @classmethod
+    def text_defaults(cls):
+        """The colors the words have while the person chose none: what the Color panel shows first for each."""
+        c = cls.colors()
+        bar = QColor(c['window'])
+        light_window = (0.299 * bar.redF() + 0.587 * bar.greenF() + 0.114 * bar.blueF()) > 0.5
+        return {'menu_text': c['text'], 'title_text': c['bright'], 'dialog_text': '#111111' if light_window else '#f2f2f2'}
+
+    @classmethod
+    def text_color(cls, key):
+        """The color of one kind of words: the person's, or the default."""
+        return cls.texts.get(key) or cls.text_defaults()[key]
+
     @staticmethod
     def check_outer(text):
-        """A colour written like #1a7a1a. Raises ValueError for anything else (no silent default)."""
+        """A color written like #1a7a1a. Raises ValueError for anything else (no silent default)."""
         if not (isinstance(text, str) and text.startswith('#') and QColor.isValidColorName(text)):
-            raise ValueError(f'not a colour like #1a7a1a: {text!r}')
+            raise ValueError(f'not a color like #1a7a1a: {text!r}')
         return QColor(text).name()
 
     @classmethod
     def style(cls):
         c = cls.colors()
         bar = QColor(c['window'])
-        note = '#000000' if (0.299 * bar.redF() + 0.587 * bar.greenF() + 0.114 * bar.blueF()) > 0.5 else c['text']          # the note under the version: black on a light bar, the text colour on a dark one, never grey on the bar colour
+        note = '#000000' if (0.299 * bar.redF() + 0.587 * bar.greenF() + 0.114 * bar.blueF()) > 0.5 else c['text']          # the note under the version: black on a light bar, the text color on a dark one, never grey on the bar color
         light_window = (0.299 * bar.redF() + 0.587 * bar.greenF() + 0.114 * bar.blueF()) > 0.5
-        on_window = '#111111' if light_window else '#f2f2f2'            # the words on a dialog's own background (the person's colour): dark on a light one, light on a dark one, whatever the theme
+        on_window = cls.text_color('dialog_text')                       # the words on a dialog's own background (the person's color): dark on a light one, light on a dark one, whatever the theme, unless the person chose them
         error_fill = QColor(c['error'])
         on_error = '#000000' if (0.299 * error_fill.redF() + 0.587 * error_fill.greenF() + 0.114 * error_fill.blueF()) > 0.5 else '#ffffff'      # the words of the red toast
         error_on_window = '#b00020' if light_window else '#ff9a9a'
@@ -63,6 +77,15 @@ QPushButton:hover {{ background: {c['hover']}; border-color: {c['highlight']}; }
 QPushButton:pressed {{ background: {c['pressed']}; padding-top: 6px; padding-bottom: 4px; }}
 QPushButton:disabled {{ color: {c['disabled']}; }}
 QPushButton#toolbutton, QPushButton#toolbutton:pressed {{ padding: 0 12px; min-height: 0; }}
+QWidget#chatsetup {{ background: #000000; }}
+QWidget#chatsetup QLabel {{ color: #e0e0e0; }}
+QWidget#chatbar {{ background: #d0d0d0; }}
+QPushButton[behind="true"], QPushButton[ready="true"] {{ background: #f2d000; color: #000000; font-weight: bold; }}
+QPushButton[voice="bright"] {{ background: #ff2a2a; border: 2px solid #ff9a9a; }}
+QPushButton[voice="dim"] {{ background: #9c0000; border: 2px solid #5c0000; }}
+QWidget#chatbar QCheckBox {{ color: #000000; font-weight: bold; }}
+QWidget#chatbar QCheckBox::indicator {{ width: 18px; height: 18px; border: 2px solid #000000; background: #ffffff; }}
+QWidget#chatbar QCheckBox::indicator:checked {{ image: url({tick_check}); }}
 QPushButton#picturebutton {{ background: transparent; border: none; padding: 0; min-height: 0; }}
 QPushButton#picturebutton:hover {{ background: {c['hover']}; }}
 QCheckBox {{ color: {c['text']}; }}
@@ -73,12 +96,16 @@ QListWidget#tickbox::indicator:checked, QListWidget#tickbox::indicator:checked:d
 QListWidget#tickbox::indicator:indeterminate, QListWidget#tickbox::indicator:indeterminate:disabled {{ image: url({tick_dash}); }}
 QListWidget#tickbox::indicator:disabled {{ background: #e6e6e6; border: 1px solid #777777; }}
 QFrame#layoutrule {{ color: #9a9a9a; }}
-QLabel#restartwarning {{ color: #ffc24a; font-weight: bold; font-size: 14px; }}
+QLabel#restartwarning {{ color: #5a0000; background: #ffd54a; border-radius: 4px; padding: 4px 8px; font-weight: bold; font-size: 14px; }}
 QWidget#restartnote {{ background: #ffd54a; border-radius: 4px; }}
 QLabel#restarttext {{ color: #5a0000; font-weight: bold; background: transparent; }}
 QLabel {{ color: {c['text']}; }}
-QMenuBar {{ color: {c['text']}; background: {c['window']}; }}
+QLabel#headertext {{ color: {cls.text_color('menu_text')}; }}
+QMenuBar {{ color: {cls.text_color('menu_text')}; background: {c['window']}; }}
 QMenuBar::item:selected {{ background: {c['highlight']}; }}
+QToolButton#zygotemenu {{ color: {cls.text_color('title_text')}; font-weight: bold; border: none; padding: 3px 10px; }}
+QToolButton#zygotemenu::menu-indicator {{ image: none; }}
+QToolButton#zygotemenu:hover {{ background: {c['highlight']}; }}
 QMenu {{ color: {c['text']}; background: {c['base']}; border: 1px solid {c['title_border']}; }}
 QMenu::item:selected {{ color: #ffffff; background: {c['highlight']}; }}
 QMenu::separator {{ height: 1px; background: {c['outline']}; margin: 4px 8px; }}
@@ -99,7 +126,7 @@ QComboBox {{ color: {c['text']}; background: {c['base']}; border: 1px solid {c['
 QComboBox QAbstractItemView {{ color: {c['text']}; background: {c['base']}; selection-background-color: {c['highlight']}; selection-color: #ffffff; }}
 QHeaderView::section {{ color: {c['text']}; background: {c['title_bg']}; border: none; border-right: 1px solid {c['title_border']}; padding: 3px 6px; }}
 QTableWidget {{ color: {c['text']}; background: {c['base']}; border: 1px solid {c['title_border']}; gridline-color: {c['title_border']}; }}
-#bright {{ color: {c['bright']}; }}
+#bright {{ color: {cls.text_color('title_text')}; }}
 #toast {{ color: #000000; background: {c['bright']}; border: 2px solid #ffffff; border-radius: 8px; padding: 10px 26px; font-size: 16px; font-weight: bold; }}
 #toast[kind="warning"] {{ color: {on_error}; background: {c['error']}; }}
 #dropbox {{ border: 2px dashed {c['frame']}; border-radius: 6px; color: {c['text']}; background: {c['drop_bg']}; }}

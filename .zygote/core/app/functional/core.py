@@ -42,17 +42,19 @@ def zrel(*parts):
     return zpath('', *parts).as_posix().lstrip('/')
 # These paths (relative to the project, with forward slashes) belong to the machine, not to a build. A build ZIP never writes
 # into them and a project ZIP leaves them out (the user and credentials folders only on request).
-SACRED = ('.git', 'zip', '.zygote/user', '.zygote/credentials', '.zygote/logs', '.zygote/env')
+SACRED = ('.git', 'zip', 'downloads', '.zygote/user', '.zygote/credentials', '.zygote/logs', '.zygote/env', '.zygote/models')
 PRIVATE = ('.zygote/user', '.zygote/credentials')       # the ones a person may deliberately carry to another machine
-NEVER_ZIPPED = ('.git', 'zip', 'deploy', '.zygote/logs', '.zygote/env', 'app_tree/tools/c/build')    # (__pycache__ is left out wherever it is)
+NEVER_ZIPPED = ('.git', 'zip', 'downloads', 'deploy', '.zygote/logs', '.zygote/env', '.zygote/models', '.zygote/user/chatbot', '.zygote/user/core_undo', 'app_tree/tools/c/build')     # (the chatbot window's sign-in never travels, whatever is ticked)    # (__pycache__ is left out wherever it is)
 ZYGOTE_ROOT = Path(__file__).resolve().parents[2]
 ICON_FILE = zpath(ZYGOTE_ROOT, 'assets', 'icons', 'zygote.ico')
 SYSTEM_ASSETS = ZYGOTE_ROOT / 'app' / 'assets'                              # Z 2.19.39: Zygote's own pictures and the credits live in the core (app\\assets), never in a project's icons folder
 CREDITS_FILE = SYSTEM_ASSETS / 'CREDITS.txt'                                # where each icon of the set comes from and its license; travels with the icons (Make ZIP, Deploy)
+CONSTRUCTION_ICON = SYSTEM_ASSETS / 'under_construction.png'   # the hard hat of the "Under construction" toast (Flaticon, credited in CREDITS.txt); data: replace the file to change it
 SOURCE_ICON = SYSTEM_ASSETS / 'source.png'            # the picture of the app folder (the main code); data: replace the file to change it
-BRICKS_ICON = SYSTEM_ASSETS / 'bricks.png'            # the picture of the Libs folder (coloured bricks: the core modules a program is built from)
+BRICKS_ICON = SYSTEM_ASSETS / 'bricks.png'            # the picture of the Libs folder (colored bricks: the core modules a program is built from)
 EXTRAS_ICON = SYSTEM_ASSETS / 'extras.png'            # the picture of the extras folder (the falling blocks)
 START_HERE_ICON = SYSTEM_ASSETS / 'start_here.png'    # the picture of START_HERE.md (a brain over a book, blue, see-through)
+DOWNLOADS_ICON = SYSTEM_ASSETS / 'downloads.png'    # the picture of the downloads folder and of the Open Downloads folder item (a ring, a green inside, a down arrow on a line; drawn by Luis)
 DEPLOY_ICON = SYSTEM_ASSETS / 'deploy.png'            # the picture of the deploy folder (the rocket; see functional/deploy.py)
 APP_TREE_ICON = SYSTEM_ASSETS / 'app_tree.png'      # the picture of the app_tree folder in the Workbench (data: replace the file to change it)
 UI_PICTURES = zpath(ZYGOTE_ROOT, 'assets', 'ui')            # the pictures of Zygote's own buttons and rows (recycle_bin.png, up_folder.png): swap the file, no rebuild
@@ -111,6 +113,7 @@ def now():
 # the agents' saved prompts). What belongs to THIS COMPUTER stays out of every ZIP (.zygote\user\zygote.json: window place, zoom, layout, shells, console choice, git program...).
 # One rule: files in user never travel, files in config always do.
 PROJECT_KEYS = ('name', 'icon', 'run', 'entry', 'theme', 'outer_color', 'deploy', 'ai_prompts', 'license')
+PERSONAL_KEYS = ('chatbots', 'chatbot_microphone')               # Z 2.19.49: the chat addresses belong to the person, never to the project: this computer's record wins over a project.json that arrives in a ZIP
 
 
 def state_path(project):
@@ -137,8 +140,12 @@ def read_record(path):
 
 def load_state(project):
     """Both records as one. An older project still keeps its project keys in the computer's file: they are read from there until the next save moves them (the project's own file wins)."""
-    state = read_record(state_path(project))
+    ours = read_record(state_path(project))
+    state = dict(ours)
     state.update(read_record(project_state_path(project)))
+    for key in PERSONAL_KEYS:                                # an older project.json may still hold them (builds 2.19.46 to 2.19.48): used when this computer has none, and the next save moves them
+        if key in ours:
+            state[key] = ours[key]
     return state
 
 
@@ -293,6 +300,38 @@ def check_project_name(name, rename):
         raise ZygoteError('Give the project a name.')
     if rename:
         check_folder_name(name)
+
+
+def folder_rename_problem(project, new_name):
+    """Why the project's folder cannot take `new_name`: ('used', sentence) when a folder or file of that name is already next to it, ('name', sentence) when it is
+    not a folder name; None when it can. Nothing is changed."""
+    project = Path(project)
+    try:
+        check_folder_name(new_name)
+    except ZygoteError as error:
+        return 'name', str(error)
+    target = project.with_name(new_name)
+    if target != project and target.exists():
+        return 'used', f'The name "{new_name}" is already used by a folder or file next to {project.name}. Nothing was renamed: choose another name.'
+    return None
+
+
+def refresh_beside_shortcut(old_beside, project):
+    """After the project's folder was renamed: the launcher copy that sat BESIDE the old folder (dragged out of the workbench; named from the project's own record,
+    never by a pattern) still holds the old place. It is deleted and the new launcher from inside the project is copied up in its place. Windows launchers
+    are shortcuts; elsewhere nothing is done. Returns the sentence for the Log, or None when there was no copy beside the folder."""
+    if not LAUNCHER_IS_SHORTCUT:
+        return None
+    old_beside, project = Path(old_beside), clean_path(project)
+    inside = project / launcher_name(project)
+    if not old_beside.is_file() or not inside.is_file():
+        return None
+    target = project.parent / inside.name
+    if target.exists() and target != old_beside:
+        return f'{inside.name} beside the folder was left as it is (that name is taken); the old {old_beside.name} still holds the old place.'
+    old_beside.unlink()
+    shutil.copy2(inside, target)
+    return f'The shortcut beside the folder is now {target.name}: it points at the renamed project.'
 
 
 def notify_shell(folder):
@@ -658,6 +697,12 @@ def version_key(text):
     return tuple(int(number) for number in numbers) if numbers else None
 
 
+def card_name_of(text):
+    """The name in front of the numbers of a version text (VFlow_2.0.243 -> VFlow, Z_2.19.33 -> Z, 2.0.1 -> ''): what a chat card must carry beside the numbers."""
+    found = re.match(r'^(.*?)[\s_\-]*\d+(?:\.\d+)+\s*$', text or '')
+    return found.group(1) if found else ''
+
+
 def guard_core(project, plan, zip_path):
     """A dropped ZIP never rolls the project's core back. Both versions come from the VERSION.txt inside each core (.zygote\\core). A ZIP core that is the same or newer goes in as
     before; one that is older, or whose version is missing or unreadable, is NOT written: the project keeps its own core. Returns (plan without those core files, note) where note is
@@ -680,12 +725,12 @@ def guard_core(project, plan, zip_path):
 
 
 def core_guard_sentence(note):
-    """The one sentence the toast, the Log and the history all say when a drop's core was not taken."""
+    """The one sentence the toast, the Log and the history all say when a drop's core was not taken. Z 2.19.80: nothing failed, so it says the project is fine and what to press."""
     if note['reason'] == 'older':
-        return (f'This ZIP carries an old core ({note["zip"]}). Your project\'s core ({note["project"]}) was kept. '
-                'Make ZIP and hand it back, so the next ZIP carries the new core.')
-    return (f'This ZIP carries a core whose version could not be read ({note["zip"] or "no VERSION.txt"}). Your project\'s core ({note["project"]}) was kept. '
-            'Make ZIP and hand it back, so the next ZIP carries a core that can be read.')
+        return (f'This ZIP carries an old core ({note["zip"]}). Your project\'s core ({note["project"]}) was kept. Your project is fine. '
+                'Send ZIP to update the chat\'s core.')
+    return (f'This ZIP carries a core whose version could not be read ({note["zip"] or "no VERSION.txt"}). Your project\'s core ({note["project"]}) was kept. Your project is fine. '
+            'Send ZIP to update the chat\'s core.')
 
 
 def install_zip(zip_path, project, allow=None):
@@ -721,13 +766,17 @@ def install_zip(zip_path, project, allow=None):
                           '\nNothing was changed.', locked)
     before = read_version(project)
     snapshot = write_snapshot(project, plan, zip_path, before)
+    changed = []                                       # the files whose CONTENT really differs from what was there (a same-version ZIP rewrites the same bytes: no restart)
     try:
         with zipfile.ZipFile(zip_path) as zf:
             for member, rel in plan['write']:
                 target = project.joinpath(*rel.split('/'))
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(member) as src, open(target, 'wb') as dst:
-                    dst.write(src.read())
+                data = zf.read(member)
+                if not target.is_file() or target.read_bytes() != data:
+                    changed.append(rel)
+                with open(target, 'wb') as dst:
+                    dst.write(data)
     except OSError as error:                           # the pre-check missed one: put everything back, then say so
         revert_project(project, snapshot)
         raise ZygoteError(f'Windows refused to write {error.filename or "a file"} ({error.strerror or error}). '
@@ -735,7 +784,7 @@ def install_zip(zip_path, project, allow=None):
     state = load_state(project)                          # what this drop delivered, for the next one (all files: a file locked later already has its fingerprint)
     state[RECEIVED_KEY] = dict(state.get(RECEIVED_KEY, {}), **fingerprints)
     save_state(project, state)
-    own_code = own_code_changed(project, [rel for _member, rel in plan['write']])
+    own_code = own_code_changed(project, changed)
     return {'before': before, 'after': read_version(project), 'written': len(plan['write']), 'skipped': plan['skipped'],
             'restart_needed': own_code, 'snapshot': snapshot, 'files': [rel for _member, rel in plan['write']], 'kept': kept, 'overridden': overridden,
             'core_kept': core_note}
@@ -751,16 +800,28 @@ def remove_empty_parents(project, target):
         folder = folder.parent
 
 
-def revert_project(project, snapshot_name):
-    """Put the project back as it was before the chosen drop. That undoes the chosen drop and every drop after it
-    (newest first); their snapshots are used up. Older snapshots stay. Everything is checked before the first file changes."""
-    project = Path(project)
+def snapshots_to_undo(project, snapshot_name):
+    """The snapshots a revert to `snapshot_name` would undo, newest first: the chosen one and every newer one. Fails loud when the name is wrong or not there."""
     chosen = SNAPSHOT_NAME.match(snapshot_name)
     if not chosen:
         raise ZygoteError(f'Not a snapshot name: {snapshot_name}')
     wanted = [m for m in list_snapshots(project) if int(SNAPSHOT_NAME.match(m['name']).group(1)) >= int(chosen.group(1))]
     if not wanted or wanted[-1]['name'] != snapshot_name:
         raise ZygoteError(f'Snapshot {snapshot_name} was not found in {snapshot_dir(project)}. Nothing was changed.')
+    return wanted
+
+
+def revert_plan(project, snapshot_name):
+    """What a revert would do, for the question asked before it: how many drops are undone, which ZIPs, and the versions (after the newest, before the chosen)."""
+    wanted = snapshots_to_undo(Path(project), snapshot_name)
+    return {'drops': len(wanted), 'zips': [m['zip'] for m in wanted], 'version_before': wanted[-1]['version_before'], 'version_after': wanted[0]['version_after']}
+
+
+def revert_project(project, snapshot_name):
+    """Put the project back as it was before the chosen drop. That undoes the chosen drop and every drop after it
+    (newest first); their snapshots are used up. Older snapshots stay. Everything is checked before the first file changes."""
+    project = Path(project)
+    wanted = snapshots_to_undo(project, snapshot_name)
     for manifest in wanted:                            # newest first; check that every file is really in its snapshot
         with zipfile.ZipFile(snapshot_dir(project) / manifest['name']) as zf:
             have = set(zf.namelist())
@@ -806,9 +867,444 @@ def made_zip_path(project, include_private=False, include_user=None, include_cre
     return zip_folder(project) / (f'{version}_WITH_PRIVATE.zip' if include_user or include_credentials else f'{version}.zip')
 
 
+# ---- Z 2.19.46: the chatbot (Chatbot settings in Project settings; the Chatbot window) ----------------------------------------------------------------
+def downloads_folder(project):
+    """The project's visible downloads folder, next to zip: the files the chatbot gave that are not Zygote ZIPs wait here for the person to hand over. Blue (Zygote's own), never in a ZIP."""
+    return Path(project) / 'downloads'
+
+
+def chatbot_folder(project):
+    """The chatbot window's own storage on this computer (its sign-in, its downloads). Never in a ZIP (NEVER_ZIPPED)."""
+    return Path(project) / DOT / 'user' / 'chatbot'
+
+
+def clean_chatbot_url(text):
+    """One chat address as typed or dropped: spaces cut, http(s) only. '' stays ''. Raises with a plain sentence for anything else."""
+    text = (text or '').strip()
+    if not text:
+        return ''
+    if not re.match(r'^https?://\S+$', text, re.IGNORECASE):
+        raise ZygoteError(f'"{text}" is not a web address: it must start with http:// or https:// and have no spaces.')
+    return text
+
+
+def chatbots(project):
+    """The project's chat addresses: [{'url': ..., 'on': bool}], at most one 'on'. Empty until the person adds one in Project settings (there is no default)."""
+    found = []
+    for one in load_state(project).get('chatbots', []) or []:
+        if isinstance(one, dict) and str(one.get('url', '')).strip():
+            found.append({'url': str(one['url']).strip(), 'on': bool(one.get('on'))})
+    found = one_per_site(found)
+    first = next((index for index, one in enumerate(found) if one['on']), None)
+    for index, one in enumerate(found):
+        one['on'] = index == first
+    return found
+
+
+def one_per_site(lines):
+    """One entry per chatbot site (Z 2.19.63). A site's chat address changes with every chat (claude.ai/login, /new, /chat/<id>), so the same chatbot used to pile up
+    as several lines. The first line of a site stays (the ticked line wins over unticked ones of its site); the order of the rest is kept."""
+    from urllib.parse import urlparse
+    kept = []
+    for one in lines:
+        site = urlparse(one['url']).netloc
+        at = next((index for index, other in enumerate(kept) if urlparse(other['url']).netloc == site), None)
+        if at is None:
+            kept.append(dict(one))
+        elif one['on'] and not kept[at]['on']:
+            kept[at] = dict(one)
+    return kept
+
+
+def set_chatbots(project, lines):
+    """Keep the list. Empty addresses are dropped, every address is checked, only the first ticked line stays ticked."""
+    clean = []
+    for one in lines:
+        url = clean_chatbot_url(one.get('url', ''))
+        if url:
+            clean.append({'url': url, 'on': bool(one.get('on'))})
+    clean = one_per_site(clean)
+    first = next((index for index, one in enumerate(clean) if one['on']), None)
+    for index, one in enumerate(clean):
+        one['on'] = index == first
+    state = load_state(project)
+    state['chatbots'] = clean
+    save_state(project, state)
+
+
+def chosen_chatbot(project):
+    """The address of the ticked line, '' when none is ticked."""
+    return next((one['url'] for one in chatbots(project) if one['on']), '')
+
+
+def chatbot_microphone(project):
+    """'Use microphone' (Chatbot settings, one per project, ON by default): the Chatbot window grants the page's microphone request to the ticked chat address only."""
+    return bool(load_state(project).get('chatbot_microphone', True))
+
+
+def set_chatbot_microphone(project, on):
+    state = load_state(project)
+    state['chatbot_microphone'] = bool(on)
+    save_state(project, state)
+
+
+def chatbot_email(project):
+    """'Email for sign-in' (Chatbot settings): ONE for this computer (Zygote's own settings, never in a ZIP), read from there every time it is used. The address only: never a
+    password or a code. An email an older Zygote kept inside one project is taken over once (moved to the computer's settings) when the computer has none yet."""
+    email = str(load_settings().get('chatbot_email', '') or '')
+    if email:
+        return email
+    old = str(load_state(project).get('chatbot_email', '') or '')
+    if old:
+        save_setting('chatbot_email', old)
+        state = load_state(project)
+        state.pop('chatbot_email', None)
+        save_state(project, state)
+    return old
+
+
+def set_chatbot_email(project, text):
+    text = (text or '').strip()
+    if text and not re.match(r'^[^\s@]+@[^\s@]+\.[^\s@]+$', text):
+        raise ZygoteError(f'"{text}" is not an email address.')
+    save_setting('chatbot_email', text)
+
+
+def chatbot_open(project):
+    """Was the project's Chatbot window open when the person last left it (this computer)? A normal start opens it again."""
+    return bool(load_state(project).get('chatbot_open', False))
+
+
+def set_chatbot_open(project, on):
+    state = load_state(project)
+    if bool(state.get('chatbot_open', False)) != bool(on):
+        state['chatbot_open'] = bool(on)
+        save_state(project, state)
+
+
+CHATBOT_MODES = ('window', 'tab')
+
+
+def chatbot_mode(project):
+    """Where the Chatbot was left when it is open: in its own 'window' (the usual) or docked in the 'tab' of the bottom area (this computer)."""
+    mode = load_state(project).get('chatbot_mode', 'window')
+    if mode not in CHATBOT_MODES:
+        raise ZygoteError(f'The chatbot mode in {state_path(project)} must be one of: {", ".join(CHATBOT_MODES)}.')
+    return mode
+
+
+def set_chatbot_mode(project, mode):
+    if mode not in CHATBOT_MODES:
+        raise ZygoteError(f'The chatbot mode must be one of: {", ".join(CHATBOT_MODES)}.')
+    state = load_state(project)
+    if state.get('chatbot_mode', 'window') != mode:
+        state['chatbot_mode'] = mode
+        save_state(project, state)
+
+
+def chat_address_ok(saved, new):
+    """May `new` become the saved chat address? Only a chat page of the same site as the saved address (never a sign-in or other page)."""
+    from urllib.parse import urlparse
+    old, now = urlparse(saved), urlparse(new)
+    if now.scheme not in ('http', 'https') or now.netloc != old.netloc:
+        return False
+    path = now.path
+    return path.startswith('/chat/') or path.startswith('/project/') or (path == old.path and path not in ('', '/'))
+
+
+def set_chosen_chatbot_url(project, url):
+    """The ticked chat address becomes `url` (the page moved to another chat)."""
+    lines = chatbots(project)
+    for one in lines:
+        if one['on']:
+            if one['url'] == url:
+                return False
+            one['url'] = url
+            set_chatbots(project, lines)
+            return True
+    return False
+
+
+def chatbot_auto_install(project):
+    """'Install downloads automatically' (sticky, this computer, off by default)."""
+    return bool(load_state(project).get('chatbot_auto_install', False))
+
+
+def set_chatbot_auto_install(project, on):
+    state = load_state(project)
+    state['chatbot_auto_install'] = bool(on)
+    save_state(project, state)
+
+
+def chatbot_auto_send(project):
+    """'Auto send' (sticky, this computer, off by default): Zygote presses a control of the chat page itself when the match is sure."""
+    return bool(load_state(project).get('chatbot_auto_send', False))
+
+
+def set_chatbot_auto_send(project, on):
+    state = load_state(project)
+    state['chatbot_auto_send'] = bool(on)
+    save_state(project, state)
+
+
+CHAT_CLUES_FILE = Path(__file__).resolve().parents[1] / 'data' / 'chat_clues.json'
+SPEECH_MODEL_DIR = ZYGOTE_ROOT / '.zygote' / 'models' / 'vosk-small-en-us'      # Z 2.19.86: the listener's speech model (about 40 MB), put here once by Setup; never in a project ZIP or a core update (NEVER_ZIPPED)
+SPEECH_MODEL_URL = 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip'
+VOICE_COMMANDS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'voice_commands.json'      # the words of the mic button's commands (Z 2.19.64)
+
+
+CHATBOTS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'chatbots.json'
+
+
+def free_chatbots():
+    """The chatbots the first-run page offers (data/chatbots.json): ([{'name', 'url', 'free'}], the name chosen at the start). Unreadable or malformed: it says so, nothing is guessed."""
+    try:
+        data = json.loads(CHATBOTS_FILE.read_text(encoding='utf-8'))
+        found = [{'name': str(one['name']), 'url': clean_chatbot_url(one['url']), 'free': str(one.get('free', ''))} for one in data['chatbots']]
+        first = str(data['first'])
+        if not found or first not in [one['name'] for one in found]:
+            raise ValueError('the list is empty or "first" is not in it')
+        return found, first
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The list of chatbots cannot be read ({CHATBOTS_FILE}): {error}') from error
+
+
+CHATBOT_TEXTS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'chatbot_texts.json'
+
+
+def chatbot_texts():
+    """The words typed into the chat page's box (data/chatbot_texts.json). Unreadable or malformed: it says so, nothing is guessed.
+    hello / introduction / bootstrap as before; Z 2.19.80: cold / core / files / same / closing are the parts of the Send ZIP line (see send_words)."""
+    try:
+        data = json.loads(CHATBOT_TEXTS_FILE.read_text(encoding='utf-8'))
+        return {name: str(data[name]).strip() for name in ('hello', 'introduction', 'bootstrap', 'cold', 'core', 'files', 'same', 'closing')}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The chatbot texts cannot be read ({CHATBOT_TEXTS_FILE}): {error}') from error
+
+
+def chatbot_follow(project):
+    """'Auto-scroll' (right-click menu of the chat page): follow the newest text. ON by default, kept for the project."""
+    return bool(load_state(project).get('chatbot_follow', True))
+
+
+def set_chatbot_follow(project, on):
+    state = load_state(project)
+    if bool(state.get('chatbot_follow', True)) != bool(on):
+        state['chatbot_follow'] = bool(on)
+        save_state(project, state)
+
+
+def chatbot_name(url):
+    """The name of the chatbot an address belongs to (from data/chatbots.json by its site), or the site itself when it is not in that list."""
+    from urllib.parse import urlparse
+    site = urlparse(url).netloc
+    for one in free_chatbots()[0]:
+        if urlparse(one['url']).netloc == site:
+            return one['name']
+    return site
+
+
+def add_chosen_chatbot(project, url):
+    """Put this address first in the project's list, ticked (the others stay, unticked; one line per chatbot site, so the same site is never kept twice)."""
+    from urllib.parse import urlparse
+    url = clean_chatbot_url(url)
+    others = [{'url': one['url'], 'on': False} for one in chatbots(project) if urlparse(one['url']).netloc != urlparse(url).netloc]
+    set_chatbots(project, [{'url': url, 'on': True}] + others)
+
+
+def chat_clues():
+    """The clue catalog for finding controls on a chat page (data/chat_clues.json). Unreadable or malformed: it says so, nothing is guessed."""
+    try:
+        data = json.loads(CHAT_CLUES_FILE.read_text(encoding='utf-8'))
+        press_at = float(data['press_at'])
+        press_at_with_guard = float(data['press_at_with_guard'])
+        guard_word = str(data['guard_word']).lower()
+        kinds = data['kinds']
+        for name in ('stop', 'send', 'download'):
+            spec = kinds[name]
+            float(spec['min']), float(spec['exact']), float(spec['near_box'])
+            for clue in spec['clues']:
+                str(clue['text']), float(clue['weight'])
+        return {'press_at': press_at, 'press_at_with_guard': press_at_with_guard, 'guard_word': guard_word, 'kinds': kinds}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The chat clues cannot be read ({CHAT_CLUES_FILE}): {error}') from error
+
+
+def chatbot_geometry(project):
+    """Where the Chatbot window was last (x, y, width, height), this computer only; None when it never was placed."""
+    value = load_state(project).get('chatbot_geometry')
+    if isinstance(value, list) and len(value) == 4 and all(isinstance(number, int) for number in value):
+        return tuple(value)
+    return None
+
+
+def set_chatbot_geometry(project, geometry):
+    state = load_state(project)
+    state['chatbot_geometry'] = [int(number) for number in geometry]
+    save_state(project, state)
+
+
+def last_zip(project):
+    """The ZIP Make ZIP made last (this computer's record); None when there is none or the file is gone."""
+    name = load_state(project).get('last_zip', '')
+    path = Path(project) / name if name else None
+    return path if path is not None and path.is_file() else None
+
+
+def zip_is_stale(project):
+    """True when the project has no last ZIP, or any file a ZIP would carry is newer than that ZIP: it would send old work. A file date comparison on this computer, made only
+    when asked (Send ZIP); no watching, no process. Files a ZIP leaves out (zip folder, .git, logs, .zygote\\user ...) never count."""
+    path = last_zip(project)
+    if path is None:
+        return True
+    stamp = path.stat().st_mtime
+    return any(one.stat().st_mtime > stamp for one, _name in package_files(project, False, False, path.resolve()))
+
+
+def set_last_zip(project, path):
+    state = load_state(project)
+    state['last_zip'] = Path(path).relative_to(project).as_posix()
+    save_state(project, state)
+    os.utime(path)                                              # the record itself was just written into the project: the ZIP counts as made after it (else it is stale at once)
+
+
+# ---- Z 2.19.80: what the chat holds (this computer's record) and how far behind it is ------------------------------------------------------------------
+CHAT_KEY = 'chat'
+CHAT_LEAVES_OUT = ("app_tree/notes/PROJECT_HISTORY.json", ".zygote/config/project.json")      # Zygote writes these itself (history line, project settings): not a change the person made
+FILES_LISTED = 12
+
+
+def stat_fingerprints(project):
+    """{name inside the ZIP: [size, modified ns]} of the files a ZIP carries, the core left out (the core is compared by its version). A cheap fingerprint: no file is read."""
+    found = {}
+    for path, name in package_files(project, False, False):
+        if under(name, CORE_REL) or name in CHAT_LEAVES_OUT:
+            continue
+        try:
+            info = path.stat()
+        except OSError:
+            continue                                             # gone while looking; the watcher names a file or folder it cannot reach
+        found[name] = [info.st_size, info.st_mtime_ns]
+    return found
+
+
+def chat_record(project):
+    """What the chat was last given: {'core': version text or None, 'files': fingerprints}; None = nothing was ever sent (a cold start)."""
+    return load_state(project).get(CHAT_KEY)
+
+
+def set_chat_record(project, chat_core, files):
+    state = load_state(project)
+    state[CHAT_KEY] = {'core': chat_core, 'files': files}
+    save_state(project, state)
+
+
+def record_sent(project):
+    """A ZIP of the project as it is now was given to the chat."""
+    set_chat_record(project, core_version(project), stat_fingerprints(project))
+
+
+def record_landed(project, report):
+    """A ZIP from the chat was installed: the chat holds what it made. Its core is the one in that ZIP (the old one when the guard kept the project's); a file kept because it is locked
+    is left out of the record, so it still shows as a difference."""
+    note = report.get('core_kept')
+    had_core = any(under(rel, CORE_REL) for rel in report.get('files', []))
+    before = chat_record(project)
+    if note:
+        chat_core = note['zip']
+    elif had_core or before is None:
+        chat_core = core_version(project)
+    else:
+        chat_core = before.get('core')
+    files = stat_fingerprints(project)
+    for rel in report.get('kept', []):
+        files.pop(rel, None)
+    set_chat_record(project, chat_core, files)
+
+
+def chat_behind(project):
+    """How far behind the chat is: {'cold': True when nothing was ever sent, 'core': (what the chat holds, the project's) or None, 'files': names that differ since the record}."""
+    record = chat_record(project)
+    if record is None:
+        return {'cold': True, 'core': None, 'files': []}
+    mine = core_version(project)
+    held = record.get('files', {})
+    now = stat_fingerprints(project)
+    changed = sorted(name for name in set(now) | set(held) if now.get(name) != held.get(name))
+    return {'cold': False, 'core': (record.get('core'), mine) if record.get('core') != mine else None, 'files': changed}
+
+
+def files_phrase(names):
+    """The names of the changed files for a sentence: the first ones, then how many more."""
+    shown = ', '.join(names[:FILES_LISTED])
+    return shown + (f' and {len(names) - FILES_LISTED} more' if len(names) > FILES_LISTED else '')
+
+
+def send_reason(behind):
+    """Why Send ZIP is lit (the hover's extra line and the toast), or None when the chat is in step."""
+    if behind['cold']:
+        return 'Nothing is recorded as sent from this computer yet. Press to send your chatbot this project.'
+    if behind['core'] and behind['files']:
+        return "Press to update the chat's core and send it your file changes."
+    if behind['core']:
+        return "Press to update the chat's core."
+    if behind['files']:
+        return 'Press to send the chat your file changes.'
+    return None
+
+
+def send_callout(behind):
+    """The words of the Send ZIP bubble while it is yellow: what the button does, then what the chat needs (the core, the number of changed files, or both). '' when the chat is in step."""
+    first = 'This sends your chatbot your working project.'
+    if behind['cold']:
+        return first + ' Nothing is recorded as sent from this computer yet, so the chatbot needs the whole project.'
+    needs = []
+    if behind['core']:
+        needs.append('your latest Zygote core')
+    if behind['files']:
+        count = len(behind['files'])
+        needs.append(f"your {count} changed file{'' if count == 1 else 's'}")
+    if not needs:
+        return ''
+    return first + ' The chatbot needs ' + ' and '.join(needs) + '.'
+
+
+def send_words(project, behind):
+    """The line Send ZIP types: the bootstrap, then what is new for the chat (a cold start, the core, the changed files, or nothing), then the closing sentence."""
+    texts = chatbot_texts()
+    parts = [texts['bootstrap']]
+    if behind['cold']:
+        parts.append(texts['cold'])
+    else:
+        if behind['core']:
+            parts.append(texts['core'].replace('{core}', behind['core'][1] or '?'))
+        if behind['files']:
+            parts.append(texts['files'].replace('{files}', files_phrase(behind['files'])))
+        if not behind['core'] and not behind['files']:
+            parts.append(texts['same'])
+    parts.append(texts['closing'])
+    return ' '.join(parts)
+
+
 def private_choice(include_private, include_user, include_credentials):
     """(user goes in, credentials go in): each box on its own, or both together by the older include_private."""
     return (include_private if include_user is None else include_user), (include_private if include_credentials is None else include_credentials)
+
+
+def package_files(project, include_user, include_credentials, dest=None):
+    """The files a ZIP of the project carries, as (path, name inside the ZIP): ONE selection for Make ZIP and for the check whether the last ZIP is stale. Skipped folders are
+    never entered (env\\ alone holds thousands of files); the ZIP being written (dest), shortcuts and launchers at the root are left out."""
+    project = Path(project)
+    skip = list(NEVER_ZIPPED) + ([] if include_user else ['.zygote/user']) + ([] if include_credentials else ['.zygote/credentials'])
+    for folder, dirs, files in os.walk(project):
+        here = Path(folder).relative_to(project).as_posix()
+        prefix = '' if here == '.' else here + '/'
+        dirs[:] = sorted(d for d in dirs if d != '__pycache__' and not any(under(prefix + d, name) for name in skip))
+        for name in sorted(files):
+            path = Path(folder) / name
+            if (dest is not None and path.resolve() == dest) or (not prefix and (name.lower().endswith('.lnk') or is_launcher_name(name))):
+                continue
+            yield path, prefix + name
 
 
 def make_zip(project, dest, include_private=False, include_user=None, include_credentials=None, top=''):
@@ -821,19 +1317,11 @@ def make_zip(project, dest, include_private=False, include_user=None, include_cr
     if not project.is_dir():
         raise ZygoteError(f'Project folder not found: {project}')
     dest.parent.mkdir(parents=True, exist_ok=True)
-    skip = list(NEVER_ZIPPED) + ([] if include_user else ['.zygote/user']) + ([] if include_credentials else ['.zygote/credentials'])
     count = 0
     with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for folder, dirs, files in os.walk(project):          # skipped folders are never entered (env\\ alone holds thousands of files)
-            here = Path(folder).relative_to(project).as_posix()
-            prefix = '' if here == '.' else here + '/'
-            dirs[:] = sorted(d for d in dirs if d != '__pycache__' and not any(under(prefix + d, name) for name in skip))
-            for name in sorted(files):
-                path = Path(folder) / name
-                if path.resolve() == dest or (not prefix and (name.lower().endswith('.lnk') or is_launcher_name(name))):
-                    continue
-                zf.write(path, (top + '/' if top else '') + prefix + name)
-                count += 1
+        for path, rel in package_files(project, include_user, include_credentials, dest):
+            zf.write(path, (top + '/' if top else '') + rel)
+            count += 1
         carried = (top + '/' if top else '') + CORE_REL + '/app/assets/CREDITS.txt'      # Z 2.19.39: the credits go with the icons even when the project's core lacks them
         if project.resolve() != ZYGOTE_ROOT and any(icons_dir(project).glob('*')) and carried not in zf.namelist() and CREDITS_FILE.is_file():
             zf.write(CREDITS_FILE, carried)
@@ -866,6 +1354,7 @@ def minimized_window():
     return info
 
 
+CHATBOT_SWITCH = '--chatbot'                       # the command line message "the Chatbot window was open: open it again" (nothing is written to disk)
 UPDATED_SWITCH = '--updated'                        # the command line message "this start follows an update"
 
 
@@ -881,7 +1370,7 @@ def core_is_current(project):
     return core_version(project) == installed_version() == RUNNING_VERSION and not is_legacy_layout(project)
 
 
-def start_zygote(project, updated=False):
+def start_zygote(project, updated=False, chatbot=False):
     """Start a Zygote window on a project through RUN.bat (so a changed requirements.txt is honored). One process per call, always from something the person did
     (Restart, a Yes to the update question, a project dropped on Zygote). The caller decides whether this Zygote closes after it.
     updated: adds the switch --updated, a message to the new Zygote (read once at its start, nothing is written to disk) so it says "Update complete".
@@ -889,16 +1378,16 @@ def start_zygote(project, updated=False):
     if not hasattr(subprocess, 'CREATE_NEW_CONSOLE'):
         raise ZygoteError('Starting a Zygote window needs Windows.')
     bat = str(run_bat_path())
-    switch = [UPDATED_SWITCH] if updated else []
+    switch = ([UPDATED_SWITCH] if updated else []) + ([CHATBOT_SWITCH] if chatbot else [])
     if external_console(project):
         subprocess.Popen(['cmd.exe', '/k', bat, '--project', str(project)] + switch, creationflags=subprocess.CREATE_NEW_CONSOLE)
     else:
         subprocess.Popen([bat, '--project', str(project)] + switch, creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=minimized_window())
 
 
-def restart_zygote(project, updated=False):
+def restart_zygote(project, updated=False, chatbot=False):
     """Start a new Zygote on the same project; the caller closes this Zygote right after. Only ever called from a button (Restart, or Yes in the update question)."""
-    start_zygote(project, updated)
+    start_zygote(project, updated, chatbot)
 
 
 def external_console(project):
@@ -1011,7 +1500,7 @@ def window_place(project):
     return None if saved is None else check_window(saved)
 
 
-ZOOM_PANELS = ('computer', 'tree', 'icons', 'details')
+ZOOM_PANELS = ('computer', 'tree', 'icons', 'details', 'log', 'console', 'chat')
 
 
 def zoom_levels(project):
@@ -1056,7 +1545,7 @@ def set_window_place(project, window):
     return True
 
 
-# ---- Shell tabs (the Console panel: one tab per shell; names and colours are kept per project, the shells themselves never are) ------------
+# ---- Shell tabs (the Console panel: one tab per shell; names and colors are kept per project, the shells themselves never are) ------------
 SHELL_LIMIT = 8
 TAB_COLORS = (                                         # (background, text): a pair for each possible shell and one more (black), each readable (contrast >= 4.5)
     ('#2e7d32', '#ffffff'), ('#1565c0', '#ffffff'), ('#bf360c', '#ffffff'), ('#6a1b9a', '#ffffff'),
@@ -1065,7 +1554,7 @@ TAB_COLOR_NAMES = ('Green', 'Blue', 'Orange', 'Purple', 'Teal', 'Amber', 'Red', 
 
 
 def relative_light(color):
-    """How light a '#rrggbb' colour is, 0 (black) to 1 (white), by the WCAG formula."""
+    """How light a '#rrggbb' color is, 0 (black) to 1 (white), by the WCAG formula."""
     parts = []
     for at in (1, 3, 5):
         value = int(color[at:at + 2], 16) / 255
@@ -1074,19 +1563,19 @@ def relative_light(color):
 
 
 def contrast_ratio(first, second):
-    """WCAG contrast of two '#rrggbb' colours: 1 (none) to 21 (black on white)."""
+    """WCAG contrast of two '#rrggbb' colors: 1 (none) to 21 (black on white)."""
     high, low = sorted((relative_light(first), relative_light(second)), reverse=True)
     return (high + 0.05) / (low + 0.05)
 
 
 def next_tab_color(used):
-    """The index of the first colour pair no open shell uses (the least used one when all eight are taken; black is only chosen by hand)."""
+    """The index of the first color pair no open shell uses (the least used one when all eight are taken; black is only chosen by hand)."""
     counts = [list(used).count(at) for at in range(SHELL_LIMIT)]
     return counts.index(min(counts))
 
 
 def check_shell_tabs(shells):
-    """The saved shell tabs: a list of up to SHELL_LIMIT of {name: text, color: index of a colour pair}. Raises ZygoteError for anything else."""
+    """The saved shell tabs: a list of up to SHELL_LIMIT of {name: text, color: index of a color pair}. Raises ZygoteError for anything else."""
     if not isinstance(shells, list) or len(shells) > SHELL_LIMIT:
         raise ZygoteError(f'The saved shell tabs are wrong: {shells!r}.')
     for shell in shells:
@@ -1097,7 +1586,7 @@ def check_shell_tabs(shells):
 
 
 def shell_tabs(project):
-    """The shell tabs this project had when it was left (names and colours, in order). [] when there were none."""
+    """The shell tabs this project had when it was left (names and colors, in order). [] when there were none."""
     return check_shell_tabs(load_state(project).get('shells', [])) if project else []
 
 
@@ -1165,6 +1654,21 @@ def restart_pending():
 def running_title():
     """'Zygote Z_2.14.4', and when the disk holds another version: 'Zygote Z_2.14.4 (disk has Z_2.14.5: restart)'."""
     return f'Zygote {RUNNING_VERSION}' + (f' (disk has {tool_version()}: restart)' if restart_pending() else '')
+
+
+def window_title(name, version, project):
+    """The window title: the project, then the core THE PROJECT holds (that is what runs when it is run), then what is worth knowing: 'CORE UPDATE AVAILABLE to X' when the
+    installed Zygote is newer than the project's core, or the running Zygote when that is another one."""
+    is_zygote = clean_path(project) == clean_path(ZYGOTE_ROOT)
+    own = RUNNING_VERSION if is_zygote else core_version(project)
+    title = f'{name}, version {version or "?"} \u2014 Zygote {own or "none"}'
+    if not is_zygote and own != installed_version():
+        title += f' (CORE UPDATE AVAILABLE to {installed_version()})'
+    elif not is_zygote and own != RUNNING_VERSION:
+        title += f' (running Zygote {RUNNING_VERSION})'
+    if restart_pending():
+        title += f' (disk has {tool_version()}: restart)'
+    return title
 
 
 def build_date():
@@ -1819,14 +2323,168 @@ def update_core(project):
     core_dir = project / DOT / 'core'
     core_dir.mkdir(exist_ok=True)
     fresh, old = core_dir / 'app.new', core_dir / 'app'
+    before = core_version(project)
     if fresh.exists():
         shutil.rmtree(fresh)
     shutil.copytree(ZYGOTE_ROOT / 'app', fresh, ignore=shutil.ignore_patterns('__pycache__'))
+    snapshot = write_core_snapshot(project)                       # Z 2.19.76: the old core is kept (the last KEEP_CORES) before it is replaced
     if old.exists():
         shutil.rmtree(old)
     fresh.rename(old)
     (core_dir / 'VERSION.txt').write_text(installed_version() + '\n', encoding='utf-8')
-    return sum(1 for item in old.rglob('*') if item.is_file())
+    count = sum(1 for item in old.rglob('*') if item.is_file())
+    record_core_event(project, before, installed_version(), f'Core copied ({count} files)' + (f'; the old core is kept as {snapshot}' if snapshot else ''))
+    return count
+
+
+# ---- Z 2.19.76: the core's own history and the old cores kept (.zygote\user\core_undo: this computer's record, never in a ZIP) ----------------------------------
+KEEP_CORES = 3
+CORE_SNAPSHOT_NAME = re.compile(r'^core_(\d{4,})\.zip$')
+CORE_HISTORY_FILE = 'CORE_HISTORY.json'
+
+
+def core_undo_dir(project):
+    return clean_path(project) / DOT / 'user' / 'core_undo'
+
+
+def load_core_history(project):
+    """The core's history, oldest first: [{'when', 'from', 'to', 'what'}]. A damaged file raises."""
+    path = core_undo_dir(project) / CORE_HISTORY_FILE
+    if not path.is_file():
+        return []
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except ValueError as error:
+        raise ZygoteError(f'{path} is damaged ({error}). Fix or delete it.') from error
+
+
+def record_core_event(project, old, new, what):
+    """One line in the core's history: when, the version before, the version after, and one short text."""
+    folder = core_undo_dir(project)
+    folder.mkdir(parents=True, exist_ok=True)
+    events = load_core_history(project)
+    events.append({'when': now().isoformat(timespec='seconds'), 'from': old, 'to': new, 'what': what})
+    (folder / CORE_HISTORY_FILE).write_text(json.dumps(events, indent=2) + '\n', encoding='utf-8')
+
+
+CORE_ARCHIVE_PREFIX = 'CORE_HISTORY_ARCHIVE_'
+
+
+def archive_core_history(project, last_index):
+    """Pack the core history lines 0..last_index into core_undo\\CORE_HISTORY_ARCHIVE_<number>.zip (events.json inside) and put one archive line in their place. The ZIP is read
+    back before the history changes. The kept old cores are not touched. Returns the archive line."""
+    events = load_core_history(project)
+    if not 0 <= last_index < len(events):
+        raise ZygoteError('There is no such core history line to archive up to.')
+    packed = events[:last_index + 1]
+    folder = core_undo_dir(project)
+    number = 1
+    while (folder / f'{CORE_ARCHIVE_PREFIX}{number:03d}.zip').exists():
+        number += 1
+    name = f'{CORE_ARCHIVE_PREFIX}{number:03d}.zip'
+    with zipfile.ZipFile(folder / name, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('events.json', json.dumps(packed, indent=2))
+    with zipfile.ZipFile(folder / name) as archive:
+        if len(json.loads(archive.read('events.json').decode('utf-8'))) != len(packed):
+            raise ZygoteError(f'{name} could not be read back: the core history was not changed.')
+    count = sum(entry_count(one) for one in packed)
+    line = {'when': packed[0]['when'], 'from': None, 'to': None, 'what': f'Archived {count} entries', 'archive': {'zip': name, 'count': count, 'first': packed[0]['when'], 'last': packed[-1]['when']}}
+    (folder / CORE_HISTORY_FILE).write_text(json.dumps([line] + events[last_index + 1:], indent=2) + '\n', encoding='utf-8')
+    return line
+
+
+def delete_snapshots(project, names):
+    """Remove the chosen drop snapshots (zip\\undo). Every name is checked first: one that is not there fails loud and nothing is removed. Returns how many were removed."""
+    folder = snapshot_dir(project)
+    for name in names:
+        if not SNAPSHOT_NAME.match(name) or not (folder / name).is_file():
+            raise ZygoteError(f'The snapshot {name} was not found in {folder}. Nothing was removed.')
+    for name in names:
+        (folder / name).unlink()
+    if folder.is_dir() and not any(folder.iterdir()):
+        folder.rmdir()                                         # the undo folder the drops made, empty now (the zip folder itself stays)
+    return len(names)
+
+
+def core_snapshot_files(project):
+    folder = core_undo_dir(project)
+    found = [p for p in folder.glob('core_*.zip') if CORE_SNAPSHOT_NAME.match(p.name)] if folder.is_dir() else []
+    return sorted(found, key=lambda p: p.name)
+
+
+def write_core_snapshot(project, prune=True):
+    """Pack the project's present core (.zygote\\core\\app and VERSION.txt) into core_undo\\core_NNNN.zip, read it back, and keep only the newest KEEP_CORES.
+    Returns the file name, or None when the project has no core yet."""
+    core_dir = clean_path(project) / DOT / 'core'
+    app = core_dir / 'app'
+    if not app.is_dir():
+        return None
+    folder = core_undo_dir(project)
+    folder.mkdir(parents=True, exist_ok=True)
+    numbers = [int(CORE_SNAPSHOT_NAME.match(p.name).group(1)) for p in core_snapshot_files(project)]
+    name = f'core_{max(numbers, default=0) + 1:04d}.zip'
+    count = 0
+    with zipfile.ZipFile(folder / name, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for item in sorted(app.rglob('*')):
+            if item.is_file() and '__pycache__' not in item.parts:
+                zf.write(item, 'app/' + item.relative_to(app).as_posix())
+                count += 1
+        zf.writestr('manifest.json', json.dumps({'version': core_version(project), 'saved': now().isoformat(timespec='seconds'), 'files': count}, indent=2) + '\n')
+    with zipfile.ZipFile(folder / name) as zf:                    # read back before the old core is touched
+        if zf.testzip() is not None or sum(1 for n in zf.namelist() if n.startswith('app/')) != count:
+            raise ZygoteError(f'{name} could not be read back: the core was not changed.')
+    if prune:
+        prune_core_snapshots(project)
+    return name
+
+
+def prune_core_snapshots(project):
+    for old in core_snapshot_files(project)[:-KEEP_CORES]:
+        old.unlink()
+
+
+def list_core_snapshots(project):
+    """The kept old cores, newest first: [{'name', 'version', 'saved', 'files'}]. One that cannot be read raises."""
+    found = []
+    for path in reversed(core_snapshot_files(project)):
+        with zipfile.ZipFile(path) as zf:
+            manifest = json.loads(zf.read('manifest.json').decode('utf-8'))
+        manifest['name'] = path.name
+        found.append(manifest)
+    return found
+
+
+def revert_core(project, name):
+    """Put the chosen old core back. The core that is there now is kept first (so the revert can be undone); the chosen snapshot is used up."""
+    project = clean_path(project)
+    if not CORE_SNAPSHOT_NAME.match(name):
+        raise ZygoteError(f'Not a core snapshot name: {name}')
+    chosen = core_undo_dir(project) / name
+    if not chosen.is_file():
+        raise ZygoteError(f'The core snapshot {name} was not found in {chosen.parent}. Nothing was changed.')
+    core_dir = project / DOT / 'core'
+    restore = core_dir / 'app.restore'
+    if restore.exists():
+        shutil.rmtree(restore)
+    with zipfile.ZipFile(chosen) as zf:
+        if zf.testzip() is not None:
+            raise ZygoteError(f'{name} is damaged. Nothing was changed.')
+        manifest = json.loads(zf.read('manifest.json').decode('utf-8'))
+        for member in zf.namelist():
+            if member.startswith('app/') and not member.endswith('/'):
+                target = restore / member[4:]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(member))
+    current = core_version(project)
+    write_core_snapshot(project, prune=False)
+    chosen.unlink()
+    if (core_dir / 'app').exists():
+        shutil.rmtree(core_dir / 'app')
+    restore.rename(core_dir / 'app')
+    (core_dir / 'VERSION.txt').write_text(manifest['version'] + '\n', encoding='utf-8')
+    prune_core_snapshots(project)
+    record_core_event(project, current, manifest['version'], f'Reverted: the core is back at {manifest["version"]}')
+    return {'from': current, 'to': manifest['version']}
 
 
 def remember_update(project, what):
@@ -2157,13 +2815,13 @@ def start_here_text(project, name, version):
             f'## State\n- {version}: the Zygote tree (`.zygote`) was added to the folder on {today}. Nothing that was already there was changed.\n')
 
 
-ZYGOTE_OUTER_HUE = 285            # the hue of Zygote's own purple (#1e052b): a new project never gets a colour near it
+ZYGOTE_OUTER_HUE = 285            # the hue of Zygote's own purple (#1e052b): a new project never gets a color near it
 NEW_LOOK_LIGHTNESS = 0.28         # dark enough for white text (contrast with white is at least 4.5 : 1 for every hue at this lightness and saturation)
 NEW_LOOK_SATURATION = 0.55
 
 
 def random_outer(chooser=random):
-    """A colour for a new project's outer container: any hue except Zygote's own band (+-30 degrees), saturation and lightness fixed so that white text
+    """A color for a new project's outer container: any hue except Zygote's own band (+-30 degrees), saturation and lightness fixed so that white text
     stays readable. `chooser` is the random module (tests hand in a fixed one). Returns '#rrggbb'."""
     while True:
         hue = chooser.randrange(360)
@@ -2175,7 +2833,7 @@ def random_outer(chooser=random):
 
 
 def give_new_look(project):
-    """A new project gets its own colour (dark theme) unless it already saved a look. Returns the colour, or None when the project had one."""
+    """A new project gets its own color (dark theme) unless it already saved a look. Returns the color, or None when the project had one."""
     state = load_state(project)
     if 'outer_color' in state or 'theme' in state:
         return None
@@ -2707,7 +3365,7 @@ def run_entry_command(project, mode, args=None):
 
 # ---- the look of a project (Project preferences: kept with the project, never global) -------------------------------------------------
 def look(project):
-    """(light, outer colour or None) saved for this project. A project that has none looks like the default: dark, the theme's own colour."""
+    """(light, outer color or None) saved for this project. A project that has none looks like the default: dark, the theme's own color."""
     state = load_state(project)
     return state.get('theme', 'dark') == 'light', state.get('outer_color') or None
 
@@ -2719,6 +3377,37 @@ def save_look(project, light, outer):
         state['outer_color'] = outer
     else:
         state.pop('outer_color', None)
+    save_state(project, state)
+
+
+TEXT_COLOR_KEYS = ('menu_text', 'title_text', 'dialog_text')           # Z 2.19.89: the colors of the words, chosen in the Color panel (None = the theme's own)
+
+
+def check_text_colors(colors):
+    """The three text colors as they are saved: every key, each '#rrggbb' or None. Anything else is refused, never repaired."""
+    if not isinstance(colors, dict) or set(colors) - set(TEXT_COLOR_KEYS):
+        raise ZygoteError(f'The text colors must be a table with the keys {", ".join(TEXT_COLOR_KEYS)}.')
+    out = {}
+    for key in TEXT_COLOR_KEYS:
+        value = colors.get(key) or None
+        if value is not None and not (isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', value)):
+            raise ZygoteError(f'The color of {key} must look like #1a7a1a, not {value!r}.')
+        out[key] = value.lower() if value else None
+    return out
+
+
+def text_colors(project):
+    """(menu_text, title_text, dialog_text) colors saved for this project as a table; None for a color the project never chose."""
+    return check_text_colors(load_state(project).get('text_colors') or {})
+
+
+def save_text_colors(project, colors):
+    state = load_state(project)
+    colors = check_text_colors(colors)
+    if any(colors.values()):
+        state['text_colors'] = colors
+    else:
+        state.pop('text_colors', None)
     save_state(project, state)
 
 
@@ -3140,7 +3829,7 @@ class TestStream:
 TRASH_REL = '.zygote/user/trash'
 PROTECTED_FILES = ('START_HERE.md',)                       # blue files at the project's top, next to zip: never thrown away by accident (a build ZIP still updates them)
 EDITABLE_SYSTEM_FILES = ('.gitignore', '.gitmodules')       # right after the blue files, shown green: the person may open and edit them (.gitignore is never deleted)
-SYSTEM_TOP = ('.zygote', '.git', 'zip', '.gitignore') + PROTECTED_FILES      # what belongs to Zygote's own structure, not to the person's work
+SYSTEM_TOP = ('.zygote', '.git', 'zip', 'downloads', '.gitignore') + PROTECTED_FILES      # what belongs to Zygote's own structure, not to the person's work
 
 
 def project_relative(project, path):
@@ -3157,7 +3846,7 @@ def system_block(project=None):
     own name for it, Zygote's shortcut), then the blue folders (.git, .zygote, zip), then the blue files (START_HERE.md), then the green editable ones (.gitignore, .gitmodules), then the other system files."""
     blue = [name for name in SACRED if '/' not in name]
     launchers = [path.name for path in find_launchers(project)] if project is not None else [LAUNCHER_NAME]
-    return (launchers + ['.git', '.zygote', 'zip'] + list(PROTECTED_FILES) + list(EDITABLE_SYSTEM_FILES) + [name for name in blue if name not in ('.git', 'zip')]
+    return (launchers + ['.git', '.zygote', 'zip', 'downloads'] + list(PROTECTED_FILES) + list(EDITABLE_SYSTEM_FILES) + [name for name in blue if name not in ('.git', 'zip', 'downloads')]
             + [name for name in SYSTEM_TOP if name not in blue and name != '.zygote' and name not in PROTECTED_FILES + EDITABLE_SYSTEM_FILES])
 
 
@@ -3182,7 +3871,7 @@ def folder_picture(project, path):
 
 def layout_picture(name):
     """The picture that stands for a top-level name (any letter case), else None. The one table: the Workbench and the standard-layout panel use it."""
-    names = {TREE: APP_TREE_ICON, 'app': SOURCE_ICON, 'libs': BRICKS_ICON, 'extras': EXTRAS_ICON, 'deploy': DEPLOY_ICON, 'start_here.md': START_HERE_ICON}
+    names = {TREE: APP_TREE_ICON, 'app': SOURCE_ICON, 'libs': BRICKS_ICON, 'extras': EXTRAS_ICON, 'deploy': DEPLOY_ICON, 'downloads': DOWNLOADS_ICON, 'start_here.md': START_HERE_ICON}
     return names.get(str(name).lower())
 
 
@@ -3190,7 +3879,7 @@ def is_yellow(project, path):
     """True for a FILE inside the zip folder (the snapshots, undo files and ZIPs, which grow large): zip itself is blue, the files in it are the person's to clear.
     Everything else the person may throw away is plain work (the app tree and the rest of the project), see can_trash."""
     rel = project_relative(project, path)
-    return bool(rel) and rel != 'zip' and under(rel, 'zip') and Path(path).is_file()
+    return bool(rel) and rel not in ('zip', 'downloads') and (under(rel, 'zip') or under(rel, 'downloads')) and Path(path).is_file()
 
 
 def can_trash(project, path):

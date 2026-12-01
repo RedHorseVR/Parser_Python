@@ -1,10 +1,11 @@
 """Ctrl + mouse wheel zoom for a panel. One class does it; each kind of panel only says what else grows with the text.
 
 Each panel has its own filter, so zooming one panel never zooms another."""
-from PySide6.QtCore import QEvent, QObject, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 
 
 class ZoomFilter(QObject):
+    changed = Signal()                                        # the text size changed (the bottom area's minimum height follows the Log's line)
     SMALLEST = 6
     LARGEST = 40
 
@@ -34,6 +35,7 @@ class ZoomFilter(QObject):
         font.setPointSizeF(size)
         self.view.setFont(font)
         self.resized(size)
+        self.changed.emit()
 
     def resized(self, size):
         """What else follows the text size. Nothing, by default."""

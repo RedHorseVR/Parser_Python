@@ -1,17 +1,20 @@
 """Zygote's dialogs: pick a project folder (drop it or browse), confirm the project (git, name, folder name), and Tools
 (which program opens which file type)."""
 import datetime
+import functools
 import html
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Signal, QProcess, QProcessEnvironment, QSize, Qt
 from PySide6.QtGui import QAction, QBrush, QColor, QPixmapCache, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QTextCursor
-from PySide6.QtWidgets import (QWidget, QAbstractItemView, QCheckBox, QComboBox, QScrollArea, QGroupBox, QMessageBox, QPlainTextEdit, QDialog, QFrame, QStyle, QStyleOptionViewItem, QStyledItemDelegate, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QWidget, QMenu, QAbstractItemView, QCheckBox, QComboBox, QScrollArea, QGroupBox, QMessageBox, QPlainTextEdit, QDialog, QFrame, QStyle, QStyleOptionViewItem, QStyledItemDelegate, QDialogButtonBox, QFileDialog, QGraphicsDropShadowEffect, QFormLayout, QGridLayout, QHBoxLayout,
                                QColorDialog, QInputDialog, QLabel, QLineEdit, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 import crashlog
 from functional import core, icons
 from ui_ux.theme import Theme
+from ui_ux.backdrop import BackdropPanel
 
 
 class DropBox(QLabel):
@@ -360,29 +363,205 @@ class IconPreviewDialog(QDialog):
         self.preview.setPixmap(QPixmap.fromImage(icons.icon_image(self.image, self.mode())))
 
 
+def plus_icon(size=18, color='#111111'):
+    """A real plus sign: two bars drawn on a small picture."""
+    from PySide6.QtGui import QPainter
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(color))
+    thick = max(3, size // 5)
+    painter.drawRect((size - thick) // 2, 1, thick, size - 2)
+    painter.drawRect(1, (size - thick) // 2, size - 2, thick)
+    painter.end()
+    return QIcon(pixmap)
+
+
+class UrlLine(QLineEdit):
+    """One chat address: typed, or a link dropped on it (a dragged link, or text that is an address)."""
+
+    def __init__(self, text='', parent=None):
+        super().__init__(text, parent)
+        self.setAcceptDrops(True)
+        self.setPlaceholderText('drop a chat link here, or type the address')
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() or event.mimeData().hasText():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        data = event.mimeData()
+        text = data.urls()[0].toString() if data.hasUrls() else data.text()
+        self.setText(text.strip().splitlines()[0] if text.strip() else '')
+        event.acceptProposedAction()
+
+
+class ChatbotLines(QGroupBox):
+    """Chatbot settings: the chat addresses of this project, one per line, each with a tick that picks the one to use (only one can be ticked). The + adds a line. It starts empty."""
+    changed = Signal()
+
+    def __init__(self, lines, parent=None, microphone=True, email=''):
+        super().__init__('Chatbot settings', parent)
+        self.column = QVBoxLayout(self)
+        self.column.addWidget(QLabel('your chatbot'))
+        self.rows = []
+        self.row_widgets = {}                                              # tick -> its row widget
+        self.holder = QVBoxLayout()
+        self.column.addLayout(self.holder)
+        self.plus = QPushButton()
+        self.plus.setIcon(plus_icon())                                   # a drawn plus: a '+' letter came out as a tiny dot
+        self.plus.setIconSize(QSize(18, 18))
+        self.plus.setToolTip('Add a line for another chat address')
+        self.plus.setFixedWidth(44)
+        self.plus.clicked.connect(lambda: self.add_row('', False))
+        self.column.addWidget(self.plus, 0, Qt.AlignLeft)
+        self.microphone_box = QCheckBox('Use microphone')
+        self.microphone_box.setToolTip("Ticked: the chat page may use the microphone (its own voice button turns it on). Only the ticked address gets it; any other page is refused.")
+        self.microphone_box.setChecked(microphone)
+        self.microphone_box.toggled.connect(lambda _on: self.changed.emit())
+        self.column.addWidget(self.microphone_box)
+        email_row = QHBoxLayout()
+        email_row.addWidget(QLabel('Email for sign-in'))
+        self.email_edit = QLineEdit(email)
+        self.email_edit.setPlaceholderText('your address (only the address: never a password or a code)')
+        self.email_edit.setToolTip("Kept on this computer only (not in a ZIP). The Chatbot window's Copy email button puts it on the clipboard; you paste it into the page's sign-in.")
+        self.email_edit.textChanged.connect(lambda _text: self.changed.emit())
+        email_row.addWidget(self.email_edit, 1)
+        self.column.addLayout(email_row)
+        rule = QFrame()
+        rule.setFrameShape(QFrame.HLine)
+        self.column.addWidget(rule)
+        self.llm_row = QHBoxLayout()
+        self.llm_settings_button = QPushButton('LLM settings…')
+        self.llm_settings_button.setToolTip('The panel of the local language models: load, unload and choose (was AI > AI settings)')
+        self.llm_models_button = QPushButton('LLM models…')
+        self.llm_models_button.setToolTip('The models panel read from its layout file (was AI > AI panel layout)')
+        self.llm_row.addWidget(self.llm_settings_button)
+        self.llm_row.addWidget(self.llm_models_button)
+        self.llm_row.addStretch(1)
+        self.column.addLayout(self.llm_row)
+        for one in lines:
+            self.add_row(one['url'], one['on'])
+        if not self.rows:
+            self.add_row('', False)
+
+    def add_row(self, url, on):
+        row = QWidget()
+        box_row = QHBoxLayout(row)
+        box_row.setContentsMargins(0, 0, 0, 0)
+        tick = QCheckBox()
+        tick.setToolTip('Tick the chat the Chatbot button opens (only one can be ticked)')
+        tick.setChecked(on)
+        line = UrlLine(url)
+        trash = QPushButton()
+        trash.setIcon(QIcon(str(core.ui_picture('console_clear.png'))))        # the same trash can as the Console's Clear
+        trash.setIconSize(QSize(18, 18))
+        trash.setToolTip('Remove this chatbot from the project (asks first)')
+        box_row.addWidget(tick)
+        box_row.addWidget(line, 1)
+        box_row.addWidget(trash)
+        tick.toggled.connect(lambda checked, tick=tick: self.ticked(tick, checked))
+        trash.clicked.connect(lambda _checked=False, row=row: self.remove_pressed(row))
+        row.setContextMenuPolicy(Qt.CustomContextMenu)                        # a right-click on any part of the entry (not only the text) offers Remove
+        row.customContextMenuRequested.connect(lambda point, row=row: self.row_menu(row, point))
+        line.textChanged.connect(lambda _text: self.changed.emit())
+        self.holder.addWidget(row)
+        self.rows.append((tick, line))
+        self.row_widgets[tick] = row
+        self.changed.emit()
+
+    def ask_remove(self, text):
+        """\"Remove this chatbot from the project?\" True = yes. Tests replace this."""
+        return QMessageBox.question(self, 'Zygote — chatbot', f'Remove this chatbot from the project?\n\n{text}') == QMessageBox.Yes
+
+    def remove_pressed(self, row):
+        """The trash can of one entry: asked first; an empty entry goes without a question. The last entry is emptied, not removed (the list always has one line)."""
+        at = next((index for index, (tick, _line) in enumerate(self.rows) if self.row_widgets[tick] is row), None)
+        if at is None:
+            return
+        tick, line = self.rows[at]
+        if line.text().strip() and not self.ask_remove(line.text().strip()):
+            return
+        if len(self.rows) == 1:
+            line.clear()
+            tick.setChecked(False)
+        else:
+            self.rows.pop(at)
+            del self.row_widgets[tick]
+            self.holder.removeWidget(row)
+            row.deleteLater()
+        self.changed.emit()
+
+    def row_menu(self, row, point):
+        menu = QMenu(self)
+        menu.addAction('Remove this chatbot…', lambda: self.remove_pressed(row))
+        menu.exec(row.mapToGlobal(point))
+
+    def ticked(self, tick, checked):
+        if checked:
+            for other, _line in self.rows:
+                if other is not tick and other.isChecked():
+                    other.blockSignals(True)
+                    other.setChecked(False)
+                    other.blockSignals(False)
+        self.changed.emit()
+
+    def lines(self):
+        return [{'url': line.text().strip(), 'on': tick.isChecked()} for tick, line in self.rows if line.text().strip()]
+
+
+class PathLabel(QLabel):
+    """A label for a long path: shortened with "…" in the middle when the window is narrow, the whole path in the tooltip."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self.full = text
+        self.setToolTip(text)
+        self.setText(text)
+
+    def minimumSizeHint(self):
+        return QSize(60, super().minimumSizeHint().height())
+
+    def fit(self):
+        self.setText(self.fontMetrics().elidedText(self.full, Qt.ElideMiddle, max(10, self.width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
 class ProjectSettingsDialog(QDialog):
     """Project settings. NOT modal: the main window stays usable, so a file can be dragged from Zygote's own icon view onto the entry line.
-    Top: the project path with OK / Cancel / Save in one row at its right, then the project name (and folder rename). Debug / Runtime radio buttons choose which saved set
+    Top row (fixed, never scrolls): the project path at the left (shortened in the middle when narrow, the whole path in the tooltip), Cancel and Save at the right.
+    Below it everything scrolls: General (name, theme, color), Chatbot settings, Run settings, Assets and, last, License. Debug / Runtime radio buttons choose which saved set
     (runner, entry point, command line arguments) is shown and edited; each mode keeps its own. Below: the composed command.
-    Save: `saved` signal (the window writes the values, the panel stays open). OK: `accepted` (the window writes them, the panel closes).
-    Cancel: closes, nothing more written (the Debug / Runtime choice is saved the moment it is made, like the Debug menu's check box). The panel is never reused after it closes: the window makes a new one each time."""
+    Save: `saved` signal (the window writes the values, the panel stays open). Cancel: closes, nothing more written (the Debug / Runtime choice is saved the moment it is made,
+    like the Debug menu's check box; the console choice moved to Debug > External console output). The panel is never reused after it closes: the window makes a new one each time."""
     saved = Signal()
     mode_changed = Signal(str)                                                 # the Debug / Runtime radio buttons were pressed: the window saves the mode at once
-    look_requested = Signal()                                                  # the Look button: the window opens the preferences panel (theme and outer colour)
+    llm_settings_requested = Signal()                                          # the LLM settings button (the window opens the AI panel)
+    llm_models_requested = Signal()                                            # the LLM models button (the window opens the panel read from its layout file)
+    look_requested = Signal()                                                  # the Color button: the window opens the preferences panel (theme and colors)
+    theme_toggled = Signal(bool)                                               # Z 2.19.89: the Theme box (True = light): the window shows it and saves it at once, like the preferences panel's OK
     RUNNERS = ('', 'python', 'pythonw', 'ipython -i', 'py')
 
-    def __init__(self, folder, name, runs, external, mode, parent=None, icon=''):
+    def __init__(self, folder, name, runs, mode, parent=None, icon='', light=False):
         super().__init__(parent)
         self.setWindowTitle('Zygote — project settings')
         self.setModal(False)
         self.folder = Path(folder)
         self.setMinimumWidth(600)
-        self.drafts = {mode: dict(runs[mode]) for mode in core.RUN_MODES}      # what is typed, per mode, until Save or OK
+        self.resize(640, 700)
+        self.license_text = ''                                                   # what the last Save said about the license ('' when it was not touched)
+        self.drafts = {mode: dict(runs[mode]) for mode in core.RUN_MODES}      # what is typed, per mode, until Save
         self.mode = core.check_mode(mode)                                        # shown first, and the one Run uses until another is chosen
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
         left = QVBoxLayout()
-        where = QLabel(str(self.folder))
+        where = PathLabel(str(self.folder))
         where.setTextInteractionFlags(Qt.TextSelectableByMouse)
         bold = where.font()
         bold.setBold(True)
@@ -393,42 +572,45 @@ class ProjectSettingsDialog(QDialog):
             git.setWordWrap(True)
             left.addWidget(git)
         top.addLayout(left, 1)
-        self.buttons = QWidget()                                                 # OK, Cancel, Save in one row, on the line of the project path
+        self.buttons = QWidget()                                                 # Cancel, Save in one row, on the line of the project path
         buttons_row = QHBoxLayout(self.buttons)
         buttons_row.setContentsMargins(0, 0, 0, 0)
-        self.ok_button = QPushButton('OK')
         self.cancel_button = QPushButton('Cancel')
         self.save_button = QPushButton('Save')
-        for button in (self.ok_button, self.cancel_button, self.save_button):
+        for button in (self.cancel_button, self.save_button):
             buttons_row.addWidget(button)
         self.save_button.clicked.connect(self.check_and_save)
-        self.ok_button.clicked.connect(self.check_and_accept)
         self.cancel_button.clicked.connect(self.reject)
-        self.ok_button.setDefault(True)
         top.addWidget(self.buttons, 0, Qt.AlignTop)
         layout.addLayout(top)
         self.error = QLabel('')
         self.error.setObjectName('error')
         layout.addWidget(self.error)
-        name_group = QGroupBox('Project name')
-        name_column = QVBoxLayout(name_group)
+        scroll = QScrollArea()                                                   # everything under the top row scrolls; the top row stays
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, 6, 0)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        general = QGroupBox('General')                                                 # Z 2.19.89: first in the panel: the name, the theme and the colors, each on a line of its own
+        general_form = QFormLayout(general)
         self.name_edit = QLineEdit(name)
-        name_column.addWidget(self.name_edit)
-        self.rename_box = QCheckBox('Also rename the folder to match the project name')
-        name_column.addWidget(self.rename_box)
-        self.look_button = QPushButton('Theme and outer colour…')                      # the look is part of the project: one Settings place
-        self.look_button.setToolTip('The look (theme, outer colour) is saved in this project and travels with it.')
+        general_form.addRow('Name:', self.name_edit)
+        self.light_box = QCheckBox('Light theme (dark is the default)')
+        self.light_box.setChecked(bool(light))
+        self.light_box.toggled.connect(self.theme_toggled.emit)
+        general_form.addRow('Theme:', self.light_box)
+        self.look_button = QPushButton('Theme and outer color…')                      # the look is part of the project: one Settings place
+        self.look_button.setToolTip('The look (theme, colors) is saved in this project and travels with it.')
         self.look_button.clicked.connect(self.look_requested.emit)
-        name_column.addWidget(self.look_button, 0, Qt.AlignLeft)
-        layout.addWidget(name_group)
-        console_group = QGroupBox('Console')
-        console_column = QVBoxLayout(console_group)
-        self.external_box = QCheckBox('Show external console output')                  # a separate setting, not part of the run settings
-        self.external_box.setToolTip('Unticked (the usual): Run and Commit show the program in the Console tab inside Zygote.\n'
-                                     'Ticked: the program runs in its own console window, which stays open after it ends.')
-        self.external_box.setChecked(bool(external))
-        console_column.addWidget(self.external_box)
-        layout.addWidget(console_group)
+        general_form.addRow('Color:', self.look_button)
+        body.addWidget(general)
+        self.chatbot_lines = ChatbotLines(core.chatbots(self.folder), microphone=core.chatbot_microphone(self.folder), email=core.chatbot_email(self.folder))             # Chatbot settings: first in the panel, per person (this computer), empty until a line is added
+        body.addWidget(self.chatbot_lines)
+        self.chatbot_lines.llm_settings_button.clicked.connect(self.llm_settings_requested.emit)
+        self.chatbot_lines.llm_models_button.clicked.connect(self.llm_models_requested.emit)
         group = QGroupBox('Run settings')
         column = QVBoxLayout(group)
         modes = QHBoxLayout()
@@ -457,7 +639,7 @@ class ProjectSettingsDialog(QDialog):
         self.command_label.setWordWrap(True)
         self.command_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         column.addWidget(self.command_label)
-        layout.addWidget(group)
+        body.addWidget(group)
         assets = QGroupBox('Assets')
         assets_row = QHBoxLayout(assets)
         self.icon_preview = QLabel()
@@ -471,7 +653,11 @@ class ProjectSettingsDialog(QDialog):
         self.browse_button = QPushButton('Browse…')
         self.browse_button.clicked.connect(self.browse_icon)
         assets_row.addWidget(self.browse_button)
-        layout.addWidget(assets)
+        body.addWidget(assets)
+        self.license_section = LicenseSection(self.folder)                         # last: the project's license (was its own dialog)
+        self.license_section.changed.connect(self.update_save_button)
+        body.addWidget(self.license_section)
+        body.addStretch(1)
         self.icon_changes = 0                                                     # counts icon files written, so Save turns on when the same name is replaced
         self.icon_current = None                                                  # the icon file the line showed last: a typed new name renames it
         self.show_icon()
@@ -479,19 +665,18 @@ class ProjectSettingsDialog(QDialog):
         self.saved_snapshot = self.snapshot()
         self.save_button.setEnabled(False)                                      # on only while name, rename, runner, entry point or arguments differ from what is saved
         self.debug_radio.toggled.connect(self.radio_changed)
+        self.chatbot_lines.changed.connect(self.update_save_button)
         self.runner_box.currentTextChanged.connect(self.update_command)
         self.entry_line.textChanged.connect(self.update_command)
         self.entry_line.editingFinished.connect(self.suggest_runner)
         self.entry_line.dropped.connect(self.suggest_runner)
         self.args_edit.textChanged.connect(self.update_command)
         for widget in (self.runner_box.currentTextChanged, self.entry_line.textChanged, self.args_edit.textChanged, self.name_edit.textChanged,
-                       self.rename_box.toggled, self.icon_line.textChanged):
+                       self.icon_line.textChanged):
             widget.connect(self.update_save_button)
         self.icon_line.textChanged.connect(self.show_icon)
         self.icon_line.dropped.connect(self.take_icon_file)
         self.icon_line.pasted.connect(self.take_icon_picture)
-        self.name_edit.textChanged.connect(self.update_rename_box)
-        self.update_rename_box()
 
     def show_mode(self, mode):
         """Put the saved/typed set of one mode into the fields, and tick its radio button."""
@@ -533,23 +718,24 @@ class ProjectSettingsDialog(QDialog):
         self.command_label.setText('<b>Command:</b> ' + html.escape(core.command_text(
             self.runner_box.currentText(), self.entry_line.entry(), self.args_edit.text())) + f'   <i>({self.mode})</i>')
 
-    def update_rename_box(self):
-        differs = self.name_edit.text().strip() != self.folder.name
-        self.rename_box.setEnabled(differs)
-        if not differs:
-            self.rename_box.setChecked(False)
-
     def snapshot(self):
-        """What the Save button cares about: name, rename, and the runner, entry point and arguments of both modes. NOT the buttons or the console box."""
+        """What the Save button cares about: name and the runner, entry point and arguments of both modes. NOT the buttons."""
         answer = self.settings()
-        return (answer['name'], answer['rename'], answer['icon'], self.icon_changes, tuple((mode, tuple(answer['runs'][mode].items())) for mode in core.RUN_MODES))
+        return (answer['name'], answer['rename'], answer['icon'], self.icon_changes, tuple((one['url'], one['on']) for one in answer['chatbots']), answer['microphone'], answer['email'], tuple(sorted(self.license_section.record().items())), tuple((mode, tuple(answer['runs'][mode].items())) for mode in core.RUN_MODES))
+
+    def follow_theme(self, light):
+        """The theme changed somewhere else (the preferences panel): the box shows it, without asking the window to apply it again."""
+        self.light_box.blockSignals(True)
+        self.light_box.setChecked(bool(light))
+        self.light_box.blockSignals(False)
 
     def update_save_button(self):
         self.save_button.setEnabled(self.snapshot() != self.saved_snapshot)
 
     def settings(self):
         self.keep_fields()
-        return {'name': self.name_edit.text().strip(), 'rename': self.rename_box.isChecked(), 'external': self.external_box.isChecked(), 'mode': self.mode, 'icon': self.icon_line.text().strip(),
+        return {'name': self.name_edit.text().strip(), 'rename': False, 'mode': self.mode, 'icon': self.icon_line.text().strip(),
+                'chatbots': self.chatbot_lines.lines(), 'microphone': self.chatbot_lines.microphone_box.isChecked(), 'email': self.chatbot_lines.email_edit.text().strip(),
                 'runs': {mode: dict(self.drafts[mode]) for mode in core.RUN_MODES}}
 
     def check(self):
@@ -560,6 +746,10 @@ class ProjectSettingsDialog(QDialog):
             for mode in core.RUN_MODES:
                 core.entry_relative(self.folder, answer['runs'][mode]['entry'])
             core.plan_icon(self.folder, answer['icon'], self.icon_current)
+            for one in answer['chatbots']:
+                core.clean_chatbot_url(one['url'])
+            if answer['email'] and not re.match(r'^[^\s@]+@[^\s@]+\.[^\s@]+$', answer['email']):
+                raise core.ZygoteError(f'"{answer["email"]}" is not an email address.')
         except core.ZygoteError as error:
             self.error.setText(str(error))
             return False
@@ -567,14 +757,21 @@ class ProjectSettingsDialog(QDialog):
         return True
 
     def check_and_save(self):
-        if self.check() and self.rename_icon_if_asked():
-            self.saved.emit()
-            self.saved_snapshot = self.snapshot()
-            self.save_button.setEnabled(False)
-
-    def check_and_accept(self):
-        if self.check() and self.rename_icon_if_asked():
-            self.accept()
+        if not (self.check() and self.rename_icon_if_asked()):
+            return
+        try:
+            self.license_text = self.license_section.save()                      # '' when the license boxes were not changed; None when the person said No to replacing LICENSE
+        except core.ZygoteError as error:
+            self.error.setText(str(error))
+            return
+        if self.license_text is None:
+            self.license_text = ''
+            return
+        self.saved.emit()
+        self.saved_snapshot = self.snapshot()
+        self.save_button.setEnabled(False)
+        if self.license_text:
+            self.say_saved('Saved. ' + self.license_text)
 
     def rename_icon_if_asked(self):
         """A name typed in the icon line (not a file) renames the current icon file to it, after asking when that name is taken.
@@ -833,15 +1030,22 @@ class TestsDialog(QDialog):
 
 
 class PreferencesDialog(QDialog):
-    """Settings > Preferences: the look of the window, in ONE panel. The Light theme box and the colour picker act at once (`preview` is
+    """Settings > Preferences: the look of the window, in ONE panel. The Light theme box and the color picker act at once (`preview` is
     called with every change, so the window itself shows the result); OK keeps it, Cancel puts back what was there. The drop list names
-    what the colour is for: the outer container (menu bar, toolbar, frame) for now."""
+    what the color is for (Z 2.19.89, four): the outer container (menu bar, toolbar, frame), the menu and title text (the menu words, the project location, the version,
+    the date), the title text (the project's name in the corner) and the dialog text. `texts` holds the person's three text colors (None = the theme's own),
+    `defaults` the colors the words have then, `preview_texts` shows them in the window at once."""
+    WHAT = (('outer', 'Outer container'), ('menu_text', 'Menu and title text'), ('title_text', 'Title text'), ('dialog_text', 'Dialog text'))
 
-    def __init__(self, light, outer, current_color, parent=None, preview=None):
+    def __init__(self, light, outer, current_color, parent=None, preview=None, texts=None, defaults=None, preview_texts=None):
         super().__init__(parent)
         self.setWindowTitle('Zygote — preferences')
         self.start = (bool(light), outer)
         self.preview = preview
+        self.preview_texts = preview_texts
+        self.texts = dict(texts or dict.fromkeys(core.TEXT_COLOR_KEYS))
+        self.start_texts = dict(self.texts)
+        self.defaults = dict(defaults or {})
         self.outer = outer
         layout = QVBoxLayout(self)
         self.light_box = QCheckBox('Light theme (dark is the default)')
@@ -849,21 +1053,24 @@ class PreferencesDialog(QDialog):
         self.light_box.toggled.connect(self.changed)
         layout.addWidget(self.light_box)
         row = QHBoxLayout()
-        row.addWidget(QLabel('Colour of:'))
+        row.addWidget(QLabel('Color of:'))
         self.what_box = QComboBox()
-        self.what_box.addItem('Outer container')
+        for key, words in self.WHAT:
+            self.what_box.addItem(words, key)
         row.addWidget(self.what_box)
         row.addStretch(1)
-        self.reset_button = QPushButton('Reset colour')
-        self.reset_button.setToolTip('Go back to the colour the theme has')
+        self.reset_button = QPushButton('Reset color')
+        self.reset_button.setToolTip('Go back to the color the theme has')
         self.reset_button.clicked.connect(self.reset)
         row.addWidget(self.reset_button)
         layout.addLayout(row)
         self.picker = QColorDialog(self)                       # inside this panel, not a second window
         self.picker.setOptions(QColorDialog.NoButtons | QColorDialog.DontUseNativeDialog)
         self.picker.setWindowFlags(Qt.Widget)
+        self.start_color = current_color
         self.picker.setCurrentColor(QColor(outer or current_color))
         self.picker.currentColorChanged.connect(self.picked)
+        self.what_box.currentIndexChanged.connect(self.selected)
         layout.addWidget(self.picker)
         self.outer_label = QLabel()
         layout.addWidget(self.outer_label)
@@ -873,36 +1080,68 @@ class PreferencesDialog(QDialog):
         layout.addWidget(buttons)
         self.show_outer()
 
+    def kind(self):
+        """What the drop list names now: 'outer', 'menu_text', 'title_text' or 'dialog_text'."""
+        return self.what_box.currentData()
+
+    def chosen(self, key):
+        return self.outer if key == 'outer' else self.texts.get(key)
+
     def show_outer(self):
-        self.outer_label.setText('Outer container: ' + (self.outer or 'the colour of the theme'))
+        self.outer_label.setText(f'{self.what_box.currentText()}: ' + (self.chosen(self.kind()) or 'the color of the theme'))
+
+    def selected(self, _index):
+        """Another kind was named: the picker shows its color (this does not choose anything)."""
+        key = self.kind()
+        self.picker.blockSignals(True)
+        self.picker.setCurrentColor(QColor(self.chosen(key) or self.defaults.get(key) or self.start_color))
+        self.picker.blockSignals(False)
+        self.show_outer()
 
     def changed(self, *args):
         self.show_outer()
         if self.preview is not None:
             self.preview(*self.values())
+        if self.preview_texts is not None:
+            self.preview_texts(self.text_values())
 
     def picked(self, color):
         if color.isValid():
-            self.outer = color.name()
+            key = self.kind()
+            if key == 'outer':
+                self.outer = color.name()
+            else:
+                self.texts[key] = color.name()
             self.changed()
 
     def reset(self):
-        self.outer = None
+        key = self.kind()
+        if key == 'outer':
+            self.outer = None
+        else:
+            self.texts[key] = None
         self.changed()
 
     def values(self):
         return self.light_box.isChecked(), self.outer
 
+    def text_values(self):
+        """The three text colors as chosen (None = the theme's own)."""
+        return dict(self.texts)
+
     def reject(self):
         if self.preview is not None:
             self.preview(*self.start)                          # Cancel: the window looks as it did
+        if self.preview_texts is not None:
+            self.preview_texts(self.start_texts)
         super().reject()
 
 
 class GitSettingsDialog(QDialog):
     """Settings > Git settings…: which program does the Git work, TortoiseGit (its own windows) or the command line git. This computer's choice."""
 
-    def __init__(self, program, parent=None):
+    def __init__(self, program, parent=None, remote=None):
+        """remote = the address the project pushes to ('' = none set), or None when the project has no repository yet (the box is then off)."""
         super().__init__(parent)
         self.setWindowTitle('Zygote — Git settings')
         self.setMinimumWidth(480)
@@ -913,6 +1152,13 @@ class GitSettingsDialog(QDialog):
         layout.addWidget(self.tortoise)
         layout.addWidget(self.commandline)
         (self.commandline if program == 'commandline' else self.tortoise).setChecked(True)
+        layout.addWidget(QLabel('Push sends the commits to this address (command line git is used for Push, whichever program is chosen above):'))
+        self.remote = QLineEdit(remote or '')
+        self.remote.setPlaceholderText('https://github.com/you/project.git   or a folder, a server …')
+        self.remote.setEnabled(remote is not None)
+        if remote is None:
+            self.remote.setToolTip('This project has no repository yet: Git > Create repo makes one.')
+        layout.addWidget(self.remote)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -921,11 +1167,16 @@ class GitSettingsDialog(QDialog):
     def program(self):
         return 'commandline' if self.commandline.isChecked() else 'tortoise'
 
+    def remote_text(self):
+        return self.remote.text().strip()
+
 
 class ToolsDialog(QDialog):
     """Tools > Settings…: (1) one row per group of file types (from assets/tools_defaults.json, plus any type the person saved on its own): the file types as a list
-    (commas or semicolons) and a drop list of the programs found on this computer; (2) Command line tools: a menu name, a command (<file> = the selected file,
-    <folder> = the folder in view), and two ticks. Every row has an X that removes it after a question. Works on copies; accept() saves both lists."""
+    (commas or semicolons) and a drop list of the programs found on this computer; (2) Command line tools: a command (<file> = the selected file,
+    <folder> = the folder in view), an OPTIONAL menu name (empty: the command is the menu name) and two ticks. Every row has an X that removes it after a question.
+    Works on copies. Top row (fixed): Cancel and Save at the right; the rest scrolls. Save (accept) writes both lists and closes. A row with a menu name and no command is
+    refused once (the message names the row); pressing Save again without fixing it drops the row, and `dropped` tells the window to write that in the Log."""
 
     OTHER = 'Other program…'
 
@@ -937,7 +1188,30 @@ class ToolsDialog(QDialog):
         self.row_buttons = []                                  # the X of each row, same order as self.rows
         self.command_rows = []                                 # [{'name', 'command', 'console', 'keep_open', 'button'}] of the rows still there
         self.removed_widgets = []
-        layout = QVBoxLayout(self)
+        self.dropped = []                                       # names of rows dropped because they had no command (the window says so in the Log)
+        self.named_from_command = []                            # commands that became their own menu name
+        self.warned = None                                      # the rows the last Save refused: the same rows on the next Save are dropped
+        outer = QVBoxLayout(self)
+        top = QHBoxLayout()
+        top.addStretch(1)
+        self.cancel_button = QPushButton('Cancel')
+        self.save_button = QPushButton('Save')
+        top.addWidget(self.cancel_button)
+        top.addWidget(self.save_button)
+        self.cancel_button.clicked.connect(self.reject)
+        self.save_button.clicked.connect(self.accept)
+        outer.addLayout(top)
+        self.error = QLabel('')
+        self.error.setObjectName('error')
+        self.error.setWordWrap(True)
+        outer.addWidget(self.error)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
+        layout = QVBoxLayout(content)
         layout.addWidget(QLabel('<b>Which program opens which file</b><br>A double-click opens each list of file types with the program chosen in its drop list. The drop list shows the programs found on this computer.'))
         self.grid = QGridLayout()
         self.grid.addWidget(QLabel('File types (separate with commas or semicolons)'), 0, 0)
@@ -952,7 +1226,7 @@ class ToolsDialog(QDialog):
         layout.addWidget(QLabel('<b>Command line tools</b><br>Each one is a menu entry under Tools. <code>&lt;file&gt;</code> is the selected file, <code>&lt;folder&gt;</code> the folder in view; Zygote writes them '
                                 'relative to the project root and puts quotes around them. Each press starts one process.'))
         self.command_grid = QGridLayout()
-        for column, title in enumerate(('Menu name', 'Command', 'Run in Zygote Console', 'Keep console open (external)')):
+        for column, title in enumerate(('Command', 'Menu name (empty: the command)', 'Run in Zygote Console', 'Keep console open (external)')):
             self.command_grid.addWidget(QLabel(title), 0, column)
         layout.addLayout(self.command_grid)
         row = QHBoxLayout()
@@ -962,13 +1236,6 @@ class ToolsDialog(QDialog):
         row.addStretch(1)
         layout.addLayout(row)
         layout.addStretch(1)
-        self.error = QLabel('')
-        self.error.setObjectName('error')
-        layout.addWidget(self.error)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
         self.fill(dict(mapping))
         for tool in (core.command_tools() if commands is None else commands):
             self.add_command_row(tool)
@@ -1029,14 +1296,14 @@ class ToolsDialog(QDialog):
         tool = tool or {'name': '', 'command': '', 'console': True, 'keep_open': True}
         number = len(self.command_rows) + 1
         name, command = QLineEdit(tool['name']), QLineEdit(tool['command'])
-        name.setMinimumWidth(120)
+        name.setMinimumWidth(160)
         command.setMinimumWidth(320)
         console, keep = QCheckBox(), QCheckBox()
         console.setChecked(bool(tool['console']))
         keep.setChecked(bool(tool['keep_open']))
         entry = {'name': name, 'command': command, 'console': console, 'keep_open': keep}
-        button = self.remover(self.command_grid, number, [name, command, console, keep], lambda: 'the tool ' + (name.text().strip() or 'in this empty row'), lambda: self.command_rows.remove(entry))
-        for column, widget in enumerate((name, command, console, keep, button)):
+        button = self.remover(self.command_grid, number, [command, name, console, keep], lambda: 'the tool ' + (name.text().strip() or command.text().strip() or 'in this empty row'), lambda: self.command_rows.remove(entry))
+        for column, widget in enumerate((command, name, console, keep, button)):
             self.command_grid.addWidget(widget, number, column)
         entry['button'] = button
         self.command_rows.append(entry)
@@ -1082,13 +1349,25 @@ class ToolsDialog(QDialog):
         return mapping
 
     def command_values(self):
-        """[{'name', 'command', 'console', 'keep_open'}] for every row that has something in it (a row with nothing typed is left out); a half-filled row fails loud."""
-        tools = []
-        for entry in self.command_rows:
+        """[{'name', 'command', 'console', 'keep_open'}] for every row that has a command (a row with nothing typed is left out). An empty menu name becomes the command
+        (named_from_command). A row with a menu name and no command is `bad`: the first Save refuses it, naming the row; the same rows again on the next Save are dropped (dropped)."""
+        tools, bad = [], []
+        self.named_from_command = []
+        for number, entry in enumerate(self.command_rows, 1):
             name, command = entry['name'].text().strip(), entry['command'].text().strip()
             if not name and not command:
                 continue
+            if not command:
+                bad.append((number, name))
+                continue
+            if not name:
+                name = command
+                self.named_from_command.append(command)
             tools.append(core.check_command_tool({'name': name, 'command': command, 'console': entry['console'].isChecked(), 'keep_open': entry['keep_open'].isChecked()}))
+        if bad and self.warned != tuple(bad):
+            self.warned = tuple(bad)
+            raise core.ZygoteError('; '.join(f'Row {number} ("{name}") has a menu name but no command' for number, name in bad) + '. Type the command, or press Save again to drop the row.')
+        self.dropped = [name for _number, name in bad]
         return tools
 
     def accept(self):
@@ -1106,47 +1385,61 @@ class ToolsDialog(QDialog):
 
 
 class RevertDialog(QDialog):
-    """Project > Revert project…: the drop snapshots kept in the zip folder, newest first. The person picks one; the project goes
-    back to how it was before that drop. Result: .chosen (a snapshot file name) after accept()."""
+    """Project > Project history > Revert…: the drop snapshots kept in the zip folder, newest first, each with the date and time it was dropped. A window that stays open beside
+    Zygote (not modal; Z 2.19.52): the buttons are in the top row, and the list is filled again (`set_snapshots`) when a ZIP is dropped or a revert used snapshots up.
+    The Revert press does not close it: it sends `revert_requested(snapshot name)` and keeps `.chosen`."""
 
-    COLUMNS = ['Drop', 'Version before', 'Version after', 'Saved', 'ZIP that was dropped', 'Files replaced / new']
+    COLUMNS = ['Dropped', 'Drop', 'Version before', 'Version after', 'ZIP that was dropped', 'Files replaced / new']
+    revert_requested = Signal(str)
 
     def __init__(self, snapshots, parent=None):
         super().__init__(parent)
         self.setWindowTitle('Zygote — revert project')
+        self.setModal(False)
         self.setMinimumSize(760, 380)
-        self.snapshots = snapshots
+        self.snapshots = []
         self.chosen = None
         layout = QVBoxLayout(self)
+        top = QHBoxLayout()                                       # every button in the top row
+        self.revert_button = QPushButton('Revert to before this drop')
+        self.revert_button.clicked.connect(self.accept)
+        close = QPushButton('Close')
+        close.clicked.connect(self.close)
+        top.addWidget(self.revert_button)
+        top.addStretch(1)
+        top.addWidget(close)
+        layout.addLayout(top)
         layout.addWidget(QLabel('Pick the drop to go back before. Reverting also undoes every drop after it (the ones above it in the list).\n'
                                 'The snapshots live in the zip\\undo folder; reverting uses up the ones it undoes.'))
-        self.table = QTableWidget(len(snapshots), len(self.COLUMNS))
+        self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        for row, snap in enumerate(snapshots):
-            values = [snap['name'].replace('undo_', '').replace('.zip', ''), snap['version_before'] or '?', snap['version_after'] or '?',
-                      snap['saved'].replace('T', ' ')[:19], snap['zip'], f'{len(snap["replaced"])} / {len(snap["created"])}']
+        self.table.doubleClicked.connect(self.accept)
+        layout.addWidget(self.table, 1)
+        self.error = QLabel('')
+        self.error.setObjectName('error')
+        layout.addWidget(self.error)
+        self.set_snapshots(snapshots)
+
+    def set_snapshots(self, snapshots):
+        """Fill the list again from the snapshots now on the disk (newest first); the top row is selected."""
+        self.snapshots = list(snapshots)
+        self.table.setRowCount(len(self.snapshots))
+        for row, snap in enumerate(self.snapshots):
+            values = [snap['saved'].replace('T', ' ')[:19], snap['name'].replace('undo_', '').replace('.zip', ''), snap['version_before'] or '?', snap['version_after'] or '?',
+                      snap['zip'], f'{len(snap["replaced"])} / {len(snap["created"])}']
             for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(value))
         self.table.resizeColumnsToContents()
         self.table.horizontalHeader().setStretchLastSection(True)
-        if snapshots:
+        if self.snapshots:
             self.table.selectRow(0)
-        self.table.doubleClicked.connect(self.accept)
-        layout.addWidget(self.table, 1)
-        self.error = QLabel('' if snapshots else 'There are no snapshots yet: no build ZIP has been dropped on this project.')
-        self.error.setObjectName('error')
-        layout.addWidget(self.error)
-        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        self.revert_button = buttons.addButton('Revert to before this drop', QDialogButtonBox.AcceptRole)
-        self.revert_button.setEnabled(bool(snapshots))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.revert_button.setEnabled(bool(self.snapshots))
+        self.error.setText('' if self.snapshots else 'There are no snapshots yet: no build ZIP has been dropped on this project.')
 
     def accept(self):
         rows = self.table.selectionModel().selectedRows()
@@ -1154,55 +1447,107 @@ class RevertDialog(QDialog):
             self.error.setText('Pick one drop in the list first.')
             return
         self.chosen = self.snapshots[rows[0].row()]['name']
-        super().accept()
+        self.revert_requested.emit(self.chosen)
+
+
+def serious_question(parent, title, heading, text):
+    """A question that changes the project or Zygote (the core update, ...): the title bar names it in capitals ("Zygote - CORE UPDATE - ..."), the first line inside is the heading in bright yellow with a black shadow,
+    bold capitals, then the words. Yes or No, No the default. True for Yes. Tests replace the callers' question, not this."""
+    box = QMessageBox(QMessageBox.Question, title, '', QMessageBox.Yes | QMessageBox.No, parent)
+    box.setTextFormat(Qt.RichText)
+    box.setText(f'<p><b><span style="color:#ffe000; font-size:15pt;">{html.escape(heading.upper())}</span></b></p><p>{html.escape(text).replace(chr(10), "<br>")}</p>')
+    label = box.findChild(QLabel, 'qt_msgbox_label')
+    if label is not None:                                                      # a thin black shadow: the bright yellow shows on a light or a dark background
+        shadow = QGraphicsDropShadowEffect(label)
+        shadow.setColor(QColor(0, 0, 0))
+        shadow.setOffset(1, 1)
+        shadow.setBlurRadius(2)
+        label.setGraphicsEffect(shadow)
+    box.setDefaultButton(QMessageBox.No)
+    return box.exec() == QMessageBox.Yes
+
+
+class AboutSide(QWidget):
+    """One half of the About box: a symbol, a bold name, a bold version, bold words that wrap inside the half, and at the bottom the copyright. Everything is a black word with no
+    background of its own, floating over the picture."""
+    WORDS = 'QLabel { background: transparent; color: #000000; font-weight: bold; font-size: 10.5pt; }'
+
+    def __init__(self, picture, name, version, words, bottom, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.addStretch(5)                                        # the top part of the picture stays clear: the words sit low
+        self.symbol = QLabel()
+        self.symbol.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.symbol.setFixedSize(64, 64)                            # the same size on both halves, whatever the picture
+        self.symbol.setAlignment(Qt.AlignCenter)
+        if picture is not None and not picture.isNull():
+            self.symbol.setPixmap(picture.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        layout.addWidget(self.symbol, 0, Qt.AlignHCenter)
+        self.labels = []
+        for text, size in ((name, 15), (version, 12), (words, 0), (bottom, 0)):
+            label = QLabel(text)
+            label.setTextFormat(Qt.RichText)
+            label.setOpenExternalLinks(True)
+            label.setWordWrap(True)
+            label.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+            label.setStyleSheet(self.WORDS + (f' QLabel {{ font-size: {size}pt; }}' if size else ''))
+            self.labels.append(label)
+        layout.addWidget(self.labels[0])
+        layout.addWidget(self.labels[1])
+        layout.addWidget(self.labels[2])
+        layout.addStretch(1)
+        layout.addWidget(self.labels[3])                            # the copyright: the bottom of its own half
 
 
 class AboutDialog(QDialog):
-    """Help > About Zygote: the icon, the running version, when it was built, and where it lives. Read-only."""
+    """Help > About Zygote (Z 2.19.68): the picture is the backdrop (muted), split down the middle, the words low and the top part clear. Left, over the man: the open project. Right,
+    over the robot: Zygote. Both halves carry the SAME fields in the same order and size: symbol, name, version, build date, copyright (a project's license file is a link). No
+    buttons. A click anywhere (or the window's X) closes it. Read-only."""
 
-    def __init__(self, parent=None, notice=''):
+    def __init__(self, parent=None, project=None):
         super().__init__(parent)
         self.setWindowTitle('About Zygote')
-        self.notice = notice
-        picture = QLabel()
-        picture.setPixmap(QPixmap(str(core.SYSTEM_ASSETS / 'zygote.png')).scaled(96, 96, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        text = QLabel(self.lines(notice))
-        text.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        row = QHBoxLayout()
-        row.addWidget(picture, 0, Qt.AlignTop)
-        row.addWidget(text, 1)
-        self.update_button = QPushButton('Update')                 # the same as File > Update project's core (the window decides what it does)
-        self.update_button.setToolTip("Same as File > Update project's core")
-        self.update_button.clicked.connect(self.update_pressed)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        buttons.addWidget(self.update_button)
-        layout = QVBoxLayout(self)
-        layout.addLayout(row)
-        layout.addLayout(buttons)
-        self.text = text
+        self.setFixedSize(620, 430)
+        self.project = project
+        back = BackdropPanel(self)
+        zygote_picture = QPixmap(str(core.SYSTEM_ASSETS / 'zygote.png'))
+        left = self.project_side(zygote_picture)
+        built = f'Build date: {html.escape(core.build_date().split(" (")[0])}'                  # the same fields on both halves: symbol, name, version, build date, copyright
+        right = AboutSide(zygote_picture, 'Zygote', html.escape(core.RUNNING_VERSION), built, self.zygote_copyright())
+        layout = QHBoxLayout(back)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(left, 1)
+        layout.addWidget(right, 1)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(back)
+        self.left, self.right = left, right
+        self.text = right.labels[2]                                 # Zygote's build date line
 
-    def update_pressed(self):
-        """Close this window and do what the File menu item does (when there is a window to do it)."""
+    def mousePressEvent(self, event):
+        """A click anywhere on the box closes it (like the splash); a link in it still opens the link."""
         self.accept()
-        window = self.parent()
-        if window is not None and hasattr(window, 'update_core'):
-            window.guarded(window.update_core)
+
+    def project_side(self, fallback):
+        """The left half: the open project (nothing when none is open)."""
+        if self.project is None:
+            return AboutSide(None, '', '', '', '')
+        project = self.project
+        icon = QIcon(str(core.program_icon_file(project))).pixmap(64, 64)
+        record = core.license_record(project)
+        notice = core.license_notice(project)
+        link = ''
+        if record and record['type'] and (Path(project) / record['file']).is_file():
+            link = f'<br><a href="{(Path(project) / record["file"]).as_uri()}">{html.escape(record["file"])}</a>'
+        since = core.track_version(project)[1]
+        changed = f'Build date: {datetime.datetime.fromisoformat(since):%Y-%m-%d %H:%M}' if since else 'Build date: ?'
+        return AboutSide(icon if not icon.isNull() else fallback, html.escape(core.project_name(project)), html.escape(core.read_version(project) or '?'), changed, html.escape(notice) + link)      # the project's copyright and license: the bottom of its half
 
     @staticmethod
-    def lines(notice=''):
-        """The About text. `notice` is the open project's own copyright and license line (core.license_notice); '' shows none."""
-        import platform
-        import PySide6
-        out = [f'<h2>Zygote {core.RUNNING_VERSION}</h2>', 'A project manager: drop a ZIP, run, test, revert.',
-               f'<p>Build date: {html.escape(core.build_date())}</p>']
-        if core.restart_pending():
-            out.append(f'<p><b>The disk has {html.escape(core.tool_version())}: use File &gt; Restart Zygote to run it.</b></p>')
-        out.append(f'<p>Folder: {html.escape(str(core.ZYGOTE_ROOT))}<br>Python {platform.python_version()}, PySide6 {PySide6.__version__}</p>')
-        out.append('© Luis R. Lopez (RedHorseVR). All rights reserved.')
-        if notice:
-            out.append(f'<p><b>This project:</b> {html.escape(notice)}</p>')
-        return ''.join(out)
+    def zygote_copyright():
+        return '\u00a9 Luis R. Lopez (RedHorseVR). All rights reserved.'
 
 
 class MakeZipDialog(QDialog):
@@ -1363,7 +1708,7 @@ class DeployDialog(QDialog):
         label = QLabel(text)
         label.setWordWrap(True)
         label.setObjectName('why')
-        label.setStyleSheet(f'margin-left: {indent}px;')       # no colour here: the theme gives the words their contrast
+        label.setStyleSheet(f'margin-left: {indent}px;')       # no color here: the theme gives the words their contrast
         return label
 
     def accept(self):
@@ -1435,6 +1780,8 @@ class CleanupDialog(QDialog):
 
 
 class LicenseFields(QWidget):
+    changed = Signal()                                        # any box changed (the Save button of Project settings follows it)
+
     """The license settings, one set of boxes for Project > License settings… and Project > New…: developer and organization (each with a copyright tick), the year and ONE
     license line with ONE button. The line's first entry is "(none)", or the NAME of the project's own license file when there is one; the other entries are the standard
     types. The button follows the line: Browse… while there is no license file (it finds one, and the line then shows its name), Open when there is one to show."""
@@ -1465,6 +1812,14 @@ class LicenseFields(QWidget):
         form.addWidget(self.button, 3, 2)
         self.type.currentIndexChanged.connect(self.show_button)
         self.set_record(record)
+        for box in (self.developer, self.organization, self.year):
+            box.textChanged.connect(self.notify)
+        for box in (self.developer_copyright, self.organization_copyright):
+            box.toggled.connect(self.notify)
+        self.type.currentIndexChanged.connect(self.notify)
+
+    def notify(self, *_):
+        self.changed.emit()
 
     def fill_list(self):
         """The first entry shows the license file's name (type Custom: the project's own file) or (none); the rest are the standard types."""
@@ -1525,28 +1880,28 @@ class LicenseFields(QWidget):
                 'organization_copyright': self.organization_copyright.isChecked(), 'year': self.year.text(), 'type': kind, 'file': file}
 
 
-class LicenseDialog(QDialog):
-    """Project > License settings…: the project's developer, organization, year and license. OK saves the record in the project's config (it travels in a ZIP). A standard type
-    writes LICENSE; a LICENSE that holds something else is asked about first (No is the default) and, when replaced, kept as LICENSE.old. A file found with Browse… is used."""
+class LicenseSection(QGroupBox):
+    """The License section at the bottom of Project settings (it was Project > License settings…): the project's developer, organization, year and license. Save writes the record in
+    the project's config (it travels in a ZIP). A standard type writes LICENSE; a LICENSE that holds something else is asked about first (No is the default) and, when replaced,
+    kept as LICENSE.old. A file found with Browse… is used."""
+    changed = Signal()
 
     def __init__(self, project, parent=None):
-        super().__init__(parent)
+        super().__init__('License', parent)
         self.project = project
-        self.setWindowTitle('Zygote — license settings')
-        self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f'Copyright and license of {core.project_name(project)}. Saved with the project.'))
-        self.fields = LicenseFields(core.license_record(project) or core.license_defaults(), project=project)
+        self.start = core.license_record(project) or core.license_defaults()
+        self.fields = LicenseFields(self.start, project=project)
         self.fields.button.clicked.connect(self.button_pressed)
+        self.fields.changed.connect(self.changed.emit)
         layout.addWidget(self.fields)
         self.error = QLabel('')
         self.error.setObjectName('error')
         layout.addWidget(self.error)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self.result_text = ''
+
+    def record(self):
+        return self.fields.record()
 
     def pick_license_file(self):
         """The file picker of Browse…: starts in the project. Tests replace this."""
@@ -1571,21 +1926,22 @@ class LicenseDialog(QDialog):
         except core.ZygoteError as error:
             self.error.setText(str(error))
 
-    def accept(self):
-        try:
-            record = self.fields.record()
-            if record['type'] == 'Custom' and self.fields.pending:
-                record['file'] = core.adopt_license_file(self.project, self.fields.pending)
-            elif core.license_file_in_the_way(self.project, record) and not self.ask_replace(record['file']):
-                return                                           # No: nothing changes, the box stays open
-            saved = core.save_license(self.project, record)
-            kind = core.write_license_file(self.project, saved, replace=True)
-        except core.ZygoteError as error:
-            self.error.setText(str(error))
-            return
-        self.result_text = {'written': f'License saved; {saved["file"]} written.', 'replaced': f'License saved; {saved["file"]} replaced, the old one is {saved["file"]}.old.',
-                            'kept': f'License saved; {saved["file"]} is as it was.'}.get(kind, 'License saved.')
-        super().accept()
+    def save(self):
+        """Write the license when its boxes differ from what the project had. Returns the sentence to say ('' = not touched), None when the person said No to replacing LICENSE.
+        Raises ZygoteError with the reason."""
+        record = self.fields.record()
+        if record == self.start and not self.fields.pending:
+            return ''
+        if record['type'] == 'Custom' and self.fields.pending:
+            record['file'] = core.adopt_license_file(self.project, self.fields.pending)
+        elif core.license_file_in_the_way(self.project, record) and not self.ask_replace(record['file']):
+            return None                                          # No: nothing changes
+        saved = core.save_license(self.project, record)
+        kind = core.write_license_file(self.project, saved, replace=True)
+        self.start = self.fields.record()
+        self.fields.pending = ''
+        return {'written': f'License saved; {saved["file"]} written.', 'replaced': f'License saved; {saved["file"]} replaced, the old one is {saved["file"]}.old.',
+                'kept': f'License saved; {saved["file"]} is as it was.'}.get(kind, 'License saved.')
 
 
 class NewProjectDialog(QDialog):
@@ -1696,23 +2052,35 @@ class TickListDialog(QDialog):
 class HeldFilesDialog(TickListDialog):
     """A dropped ZIP carries locked files that Zygote cannot call stale: the ticked ones are replaced this once and stay locked, the others are kept as they are."""
 
-    def __init__(self, files, parent=None, kept=()):
+    def __init__(self, files, parent=None, still=()):
+        """still = [(name, icon)]: the locked items at the top of the project. They are a reminder strip under the list: pictures, no tick boxes, nothing to choose."""
         lines = [(one['rel'], one['rel'] + ('' if one['tracked'] else '     (no fingerprint yet: drop a ZIP and Zygote starts tracking this file)')) for one in files]
         super().__init__('Zygote — locked files in this ZIP',
                          'These files are locked, and the ZIP brings a copy that is not the one it brought last time (or Zygote has no record of the last copy).\n'
                          'Tick the ones the ZIP may replace this once. The others are kept as they are. Every file stays locked.', lines, parent)
-        self.kept_lines = list(kept)
-        if self.kept_lines:                                         # locked files the update leaves alone: listed, with no box to tick
-            head = QListWidgetItem('LOCKED, NOT IN THIS UPDATE (the ZIP has the old copy; kept as they are):')
-            head.setFlags(Qt.ItemIsEnabled)
-            font = head.font()
+        self.still = list(still)
+        if self.still:
+            layout = self.layout()
+            heading = QLabel('Still locked, not changing (a reminder: they stay locked):')
+            font = heading.font()
             font.setBold(True)
-            head.setFont(font)
-            self.list.addItem(head)
-            for rel in self.kept_lines:
-                line = QListWidgetItem(rel + '     (locked, not replaced)')
-                line.setFlags(Qt.ItemIsEnabled)
-                self.list.addItem(line)
+            heading.setFont(font)
+            self.strip = QListWidget()
+            self.strip.setViewMode(QListWidget.IconMode)
+            self.strip.setMovement(QListWidget.Static)
+            self.strip.setResizeMode(QListWidget.Adjust)
+            self.strip.setSelectionMode(QListWidget.NoSelection)
+            self.strip.setFocusPolicy(Qt.NoFocus)
+            self.strip.setIconSize(QSize(40, 40))
+            self.strip.setGridSize(QSize(120, 78))
+            self.strip.setFixedHeight(92)
+            for name, icon in self.still:
+                entry = QListWidgetItem(icon if icon is not None else QIcon(), '\U0001F512 ' + name)
+                entry.setFlags(Qt.ItemIsEnabled)
+                entry.setToolTip(name + '\nLocked')
+                self.strip.addItem(entry)
+            layout.insertWidget(layout.count() - 1, heading)
+            layout.insertWidget(layout.count() - 1, self.strip)
 
 
 class IconsDialog(TickListDialog):
@@ -1735,7 +2103,7 @@ class SystemCopiesDialog(TickListDialog):
 
 
 class StampDelegate(QStyledItemDelegate):
-    """A list line as usual, plus a coloured stamp in capitals at its right end (the layout panel's REQUIRED / IN USE / SOME IN USE): the reason a line cannot be unticked.
+    """A list line as usual, plus a colored stamp in capitals at its right end (the layout panel's REQUIRED / IN USE / SOME IN USE): the reason a line cannot be unticked.
     The check box of a locked (in use) line gets a light grey background, so it reads as different from the white boxes of the lines that can be changed."""
     ROLE = Qt.UserRole + 1
     COLOURS = {'REQUIRED': '#5fd35f', 'IN USE': '#ff7a7a', 'SOME IN USE': '#ffc24a'}
@@ -1864,51 +2232,243 @@ class HistoryTree(QTreeWidget):
         super().keyPressEvent(event)
 
 
+class SnapshotPanel(QWidget):
+    """A short list of things that can be gone back to (drop snapshots, kept cores), newest first. Z 2.19.77: the title line holds the title and, to its right, the Revert button
+    (and, for the drop snapshots, a Delete button that is lit while lines are selected; several can be selected with Shift and Control, and they turn yellow).
+    The press does not close anything: it sends `revert_requested(name)` or `delete_requested(names)`."""
+    revert_requested = Signal(str)
+    delete_requested = Signal(list)
+
+    def __init__(self, title, columns, button_text, empty_text, many=False, parent=None):
+        super().__init__(parent)
+        self.names = []
+        self.empty_text = empty_text
+        self.many = many
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.title = QLabel(title)
+        self.title.setStyleSheet('font-weight: bold;')
+        self.revert_button = QPushButton(button_text)
+        self.revert_button.clicked.connect(self.pressed)
+        self.delete_button = QPushButton('Delete') if many else None
+        line = QHBoxLayout()
+        line.addWidget(self.title)
+        line.addWidget(self.revert_button)
+        if self.delete_button is not None:
+            self.delete_button.setToolTip('Remove the selected snapshots (asks first). Select several with Shift or Control.')
+            self.delete_button.clicked.connect(self.delete_pressed)
+            line.addWidget(self.delete_button)
+        line.addStretch(1)
+        for button in (self.revert_button, self.delete_button):
+            if button is not None:
+                button.setFixedHeight(self.title.sizeHint().height() + 6)         # the height of the text line
+        layout.addLayout(line)
+        self.table = QTableWidget(0, len(columns))
+        self.table.setHorizontalHeaderLabels(columns)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection if many else QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setMinimumHeight(self.table.fontMetrics().height() * 6 + 14)             # the header and three or four lines
+        if many:
+            self.table.setStyleSheet('QTableWidget::item:selected { background-color: rgba(255, 224, 0, 130); color: #000000; }')      # yellow: these are the ones Delete would remove
+            self.table.itemSelectionChanged.connect(self.sync_buttons)
+        self.note = QLabel('')
+        layout.addWidget(self.table)
+        layout.addWidget(self.note)
+
+    def selected(self):
+        """The names of the selected lines, in list order."""
+        return [self.names[row] for row in sorted({index.row() for index in self.table.selectionModel().selectedRows()})]
+
+    def sync_buttons(self):
+        if self.delete_button is not None:
+            self.delete_button.setEnabled(bool(self.selected()))
+
+    def set_rows(self, names, rows):
+        """names[i] is what a press sends for rows[i] (a list of cell texts); no line is selected."""
+        self.names = list(names)
+        self.table.setRowCount(len(rows))
+        for number, cells in enumerate(rows):
+            for column, value in enumerate(cells):
+                self.table.setItem(number, column, QTableWidgetItem(value))
+        self.table.resizeColumnsToContents()
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.clearSelection()                                 # Z 2.19.78: nothing is selected until a line is clicked, so one stray press does nothing
+        self.revert_button.setEnabled(bool(rows))
+        self.sync_buttons()
+        self.note.setText('' if rows else self.empty_text)
+
+    def pressed(self):
+        picked = self.selected()
+        if len(picked) != 1:
+            self.note.setText('Pick one line to go back to.' if not picked else 'Pick only one line to go back to.')
+            return
+        self.note.setText('')
+        self.revert_requested.emit(picked[0])
+
+    def delete_pressed(self):
+        picked = self.selected()
+        if picked:
+            self.delete_requested.emit(picked)
+
+
 class HistoryWindow(QDialog):
     """Project > Project history. One entry per event (oldest first). A dropped ZIP is an entry that opens into the files it changed, the locked ones it kept and the
     locked ones you allowed it to replace. Search and a filter (all, drops, locked); a double-click on a file opens it; Ctrl+C copies the selected lines.
-    Archive: the selected entry and every entry above it go into a ZIP and one coloured line stands for them; a double-click on that line opens them in the list again,
+    Archive: the selected entry and every entry above it go into a ZIP and one colored line stands for them; a double-click on that line opens them in the list again,
     and closing the window asks whether to put the opened archive back."""
     FILTERS = ('All', 'Drops', 'Locked')
+    revert_requested = Signal(str)                                 # a drop snapshot to go back before (the owner reverts the project)
+    core_revert_requested = Signal(str)                            # an old core to put back (the owner reverts the core)
+    delete_requested = Signal(list)                                # drop snapshots to remove (the owner asks first)
+    archived = Signal(str)                                         # a history was archived: where the ZIP went (the owner shows it)
+    SHADE = QColor(255, 224, 0, 70)                                # the entries Archive would pack
+
+    @staticmethod
+    def tall_height():
+        screen = QGuiApplication.primaryScreen()
+        room = screen.availableGeometry().height() - 60 if screen is not None else 760
+        return max(760, min(1000, room))
 
     def __init__(self, title, data, project, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle(title)
-        self.resize(900, 640)
+        self.resize(900, self.tall_height())                       # Z 2.19.84: as tall as the screen allows (up to 1000), so the lists rarely scroll
         self.project = Path(project)
         self.opened = []                                           # the archive lines opened in the list, in the order they were opened
         layout = QVBoxLayout(self)
-        top = QHBoxLayout()
+        top = QHBoxLayout()                                        # Z 2.19.51: every button in the top row (search and filter at the left, the buttons at the right)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Search')
         self.search.setClearButtonEnabled(True)
         self.filter = QComboBox()
         self.filter.addItems(self.FILTERS)
+        close = QPushButton('Close')
+        close.clicked.connect(self.close)
         top.addWidget(self.search, 1)
         top.addWidget(self.filter)
+        top.addSpacing(12)
+        top.addWidget(close)
         layout.addLayout(top)
+        scroll = QScrollArea()                                      # Z 2.19.76: one master scroll over both sections, in case the window is made small
+        scroll.setWidgetResizable(True)
+        inside = QWidget()
+        body = QVBoxLayout(inside)
+        scroll.setWidget(inside)
+        layout.addWidget(scroll, 1)
         self.tree = HistoryTree()
         self.tree.setHeaderHidden(True)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.setUniformRowHeights(True)
+        self.tree.setMinimumHeight(self.tree.fontMetrics().height() * 7 + 12)       # about five lines
         self.fill(data)
-        layout.addWidget(self.tree, 1)
         self.archive_button = QPushButton('Archive up to the selected entry')
         self.archive_button.clicked.connect(self.archive_selected)
-        close = QPushButton('Close')
-        close.clicked.connect(self.close)
-        row = QHBoxLayout()
-        row.addWidget(self.archive_button)
-        row.addStretch(1)
-        row.addWidget(close)
-        layout.addLayout(row)
+        self.drop_panel = SnapshotPanel('Revert to previous ZIP drop', ('Dropped', 'Drop', 'Version before', 'Version after', 'ZIP that was dropped', 'Files replaced / new'),
+                                        'Revert project before this drop', 'There are no snapshots yet: no build ZIP has been dropped on this project.', many=True)
+        self.drop_panel.revert_requested.connect(self.revert_requested)
+        self.drop_panel.delete_requested.connect(self.delete_requested)
+        body.addWidget(self.section('Project history', self.archive_button, self.tree, self.drop_panel))
+        self.core_tree = HistoryTree()
+        self.core_tree.setHeaderHidden(True)
+        self.core_tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.core_tree.setUniformRowHeights(True)
+        self.core_tree.setMinimumHeight(self.core_tree.fontMetrics().height() * 7 + 12)
+        self.core_archive_button = QPushButton('Archive up to the selected entry')
+        self.core_archive_button.clicked.connect(self.archive_core_selected)
+        self.core_panel = SnapshotPanel('Revert to previous core', ('Kept', 'Core version', 'Files'), 'Revert core to this version',
+                                        f'No old core is kept yet. Update core keeps the last {core.KEEP_CORES} cores before it replaces them.')
+        self.core_panel.revert_requested.connect(self.core_revert_requested)
+        body.addWidget(self.section('Core history', self.core_archive_button, self.core_tree, self.core_panel))
+        self.core_events = []
+        self.to_newest = [self.tree, self.core_tree]               # the lists that still have to be scrolled to the newest entry (each once, when its size is known)
+        for tree in self.to_newest:
+            tree.verticalScrollBar().rangeChanged.connect(functools.partial(self.scroll_newest, tree))
+        self.set_snapshots(core.list_snapshots(self.project))
+        self.set_core(core.list_core_snapshots(self.project), core.load_core_history(self.project))
         self.search.textChanged.connect(self.apply_filter)
         self.filter.currentIndexChanged.connect(self.apply_filter)
         self.tree.itemDoubleClicked.connect(self.open_item)
         self.tree.itemSelectionChanged.connect(self.sync_archive_button)
+        self.core_tree.itemSelectionChanged.connect(self.sync_core_archive_button)
         self.sync_archive_button()
-        self.tree.scrollToBottom()
+        self.sync_core_archive_button()
+
+    def section(self, title, button, history, panel):
+        """One boxed section: the heading line (title, and to its right the Archive button), the history list, a blank space, then the revert part."""
+        box = QFrame()
+        box.setFrameShape(QFrame.Box)                              # the boundary line all the way around
+        layout = QVBoxLayout(box)
+        heading = QLabel(title)
+        heading.setStyleSheet('font-weight: bold;')
+        button.setFixedHeight(heading.sizeHint().height() + 6)      # the height of the text line
+        line = QHBoxLayout()
+        line.addWidget(heading)
+        line.addWidget(button)
+        line.addStretch(1)
+        layout.addLayout(line)
+        layout.addWidget(history)
+        layout.addSpacing(16)
+        layout.addWidget(panel)
+        return box
+
+    def scroll_newest(self, tree, low, high):
+        """The first time a list has room to scroll (its size is known now, not before), it goes to the newest entry; after that nothing moves it."""
+        if tree in self.to_newest and high > 0:
+            self.to_newest.remove(tree)
+            tree.scrollToBottom()
+
+    def set_snapshots(self, snapshots):
+        """The drop snapshots now on the disk (newest first)."""
+        self.drop_panel.set_rows([s['name'] for s in snapshots],
+                                 [[s['saved'].replace('T', ' ')[:19], s['name'].replace('undo_', '').replace('.zip', ''), s['version_before'] or '?', s['version_after'] or '?', s['zip'],
+                                   f'{len(s["replaced"])} / {len(s["created"])}'] for s in snapshots])
+
+    def set_core(self, snapshots, events):
+        """The kept old cores (newest first) and the core's history lines (oldest first)."""
+        self.core_panel.set_rows([s['name'] for s in snapshots], [[s['saved'].replace('T', ' ')[:19], s['version'] or '?', str(s['files'])] for s in snapshots])
+        self.core_tree.clear()
+        for event in events:
+            when = datetime.datetime.fromisoformat(event['when'])
+            if event.get('archive'):
+                first, last = datetime.datetime.fromisoformat(event['archive']['first']), datetime.datetime.fromisoformat(event['archive']['last'])
+                text = f'Archived: {first:%Y-%m-%d} to {last:%Y-%m-%d}, {event["archive"]["count"]} entries   ({event["archive"]["zip"]})'
+            else:
+                text = f'{when:%Y-%m-%d %H:%M}   core {event.get("from") or "none"} -> {event.get("to") or "?"}   {event.get("what", "")}'
+            QTreeWidgetItem(self.core_tree, [text])
+        self.core_events = [self.core_tree.topLevelItem(row) for row in range(self.core_tree.topLevelItemCount())]
+        self.sync_core_archive_button()
+        if self.core_tree not in self.to_newest:
+            self.core_tree.scrollToBottom()
+
+    def sync_core_archive_button(self):
+        chosen = self.core_tree.selectedItems()
+        last = self.core_events.index(chosen[0]) if chosen and chosen[0] in self.core_events else -1
+        for number, item in enumerate(self.core_events):
+            item.setBackground(0, QBrush(self.SHADE) if number <= last else QBrush())
+        self.core_archive_button.setEnabled(last >= 0)
+        self.core_archive_button.setToolTip('The selected core history line and every line above it are packed into a ZIP. The kept old cores stay.')
+
+    def ask_core_archive(self, count, first, last):
+        """Core archive asks first, naming how many lines and the dates. No is the default. Tests replace this."""
+        return QMessageBox.question(self, 'Zygote — archive', f'Pack {count} core history lines ({first:%Y-%m-%d} to {last:%Y-%m-%d}) into a ZIP and leave one line?\n'
+                                    'The ZIP stays in the core_undo folder. The kept old cores are not touched.', QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+    def archive_core_selected(self):
+        chosen = self.core_tree.selectedItems()
+        if not chosen or chosen[0] not in self.core_events:
+            return
+        last_index = self.core_events.index(chosen[0])
+        packed = core.load_core_history(self.project)[:last_index + 1]
+        count = sum(core.entry_count(one) for one in packed)
+        if not self.ask_core_archive(count, datetime.datetime.fromisoformat(packed[0]['when']), datetime.datetime.fromisoformat(packed[-1]['when'])):
+            return
+        line = core.archive_core_history(self.project, last_index)
+        self.archived.emit(f'Archived {line["archive"]["count"]} core entries into {Path(".zygote") / "user" / "core_undo" / line["archive"]["zip"]}')
+        self.set_core(core.list_core_snapshots(self.project), core.load_core_history(self.project))
 
     def fill(self, data):
         self.tree.clear()
@@ -1953,8 +2513,16 @@ class HistoryWindow(QDialog):
             item = item.parent()
         return item if item in self.events else None
 
+    def shade_archive_range(self):
+        """Every entry Archive would pack (the first one down to the selected one) is shaded; the rest is plain."""
+        chosen = self.selected_entry()
+        last = self.events.index(chosen) if chosen is not None else -1
+        for number, item in enumerate(self.events):
+            item.setBackground(0, QBrush(self.SHADE) if number <= last else QBrush())
+
     def sync_archive_button(self):
         """Archive works on the entries as they are on disk, so it waits while an archive is open in the list."""
+        self.shade_archive_range()
         self.archive_button.setEnabled(not self.opened and self.selected_entry() is not None)
         self.archive_button.setToolTip('Put the opened archive back first (close this window)' if self.opened else 'The selected entry and every entry above it are packed into a ZIP')
 
@@ -1978,7 +2546,8 @@ class HistoryWindow(QDialog):
         count = sum(core.entry_count(one) for one in packed)
         if not self.ask_archive(count, datetime.datetime.fromisoformat(packed[0]['when']), datetime.datetime.fromisoformat(packed[-1]['when'])):
             return
-        core.archive_history(self.project, last_index)
+        line = core.archive_history(self.project, last_index)
+        self.archived.emit(f'Archived {line["archive"]["count"]} entries into {Path(core.HISTORY_REL).parent / line["archive"]["zip"]}')
         self.fill(core.load_history(self.project))
         self.apply_filter()
         self.sync_archive_button()

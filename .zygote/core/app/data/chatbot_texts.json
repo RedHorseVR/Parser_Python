@@ -1,0 +1,11 @@
+{
+  "note": "The words Zygote types into the chat page's box (it never presses Enter for the first two: you read them first). Change the words here: no build is needed. 'hello' and 'introduction' go in at the first connection of a project (and again with the right-click item Introduce Zygote). 'bootstrap' is typed by Send ZIP. Z 2.19.80: 'cold', 'core', 'files', 'same' and 'closing' are added after 'bootstrap' in the Send ZIP line: cold = nothing was ever sent; core = the project's core is newer than the chat's ({core} is the project's core version); files = files changed since the last send ({files} is their list); same = nothing changed; closing is always last.",
+  "hello": "Hello, we're connecting through a Zygote project.",
+  "introduction": "Zygote (Zide) is a program on my computer that holds my project. It sends you a ZIP of the project and takes back the ZIP you make. When I say \"build zip\" (or \"build mode\" or \"text mode\") or press its Build ZIP button, I am ready for you to build: make the ZIP with the changes and tell me what to test. Read START_HERE.md, OPEN_PINS.md and DOCTRINE.md in the ZIP first: they hold the rules and the open pins of this project.",
+  "bootstrap": "This is a Zygote project. Read START_HERE.md first, then follow the doctrine.",
+  "cold": "If you have not seen this project before, take it in as new, and read OPEN_PINS.md for its open pins. If you already know it, tell me what changed.",
+  "core": "I updated the project's core to {core}, so this ZIP carries the new core.",
+  "files": "I changed these files since my last send: {files}. You have them now.",
+  "same": "Nothing changed since my last send.",
+  "closing": "Once you have taken this in, let's discuss what to do next. Do not build until I say build zip."
+}
