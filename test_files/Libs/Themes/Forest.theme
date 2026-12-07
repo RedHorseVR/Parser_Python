@@ -1,0 +1,12 @@
+Name=Forest
+Background=#14281d
+Line=#7bd88f
+Text=#e3f2e1
+Comment=#f2c14e
+Highlight=#4d664d
+Highlight text=#ffff00
+Errors=#ff0000
+Program counter=#ffff00
+Simulation error=#00ff00
+Trace=#ffffff
+Breakpoint=#0000ff

@@ -1,6 +1,6 @@
 {
   "started_with": "Z_2.17.2",
-  "last_upgraded_to": "Z_2.19.102",
+  "last_upgraded_to": "Z_2.19.126.46",
   "events": [
     {
       "when": "2026-11-21T13:46:08-06:00",
@@ -211,6 +211,308 @@
       "when": "2026-12-01T01:20:25-06:00",
       "zygote": "Z_2.19.102",
       "what": "Opened with Zygote Z_2.19.102 (before: Z_2.19.92; forward)"
+    },
+    {
+      "when": "2026-12-02T10:51:07-06:00",
+      "zygote": "Z_2.19.116.1",
+      "what": "Opened with Zygote Z_2.19.116.1 (before: Z_2.19.102; forward)"
+    },
+    {
+      "when": "2026-12-02T11:00:17-06:00",
+      "zygote": "Z_2.19.116.1",
+      "what": "Added the .zygote folder (2 files); version PARSER_PYTHON_0.1.5"
+    },
+    {
+      "when": "2026-12-02T11:16:12-06:00",
+      "zygote": "Z_2.19.119",
+      "what": "Opened with Zygote Z_2.19.119 (before: Z_2.19.116.1; forward)"
+    },
+    {
+      "when": "2026-12-04T17:29:09-06:00",
+      "zygote": "Z_2.19.126.21",
+      "what": "Opened with Zygote Z_2.19.126.21 (before: Z_2.19.119; forward)"
+    },
+    {
+      "when": "2026-12-04T17:29:12-06:00",
+      "zygote": "Z_2.19.126.21",
+      "what": "Added the .zygote folder (1 files); version PARSER_PYTHON_0.1.5"
+    },
+    {
+      "when": "2026-12-04T20:38:23-06:00",
+      "zygote": "Z_2.19.126.21",
+      "what": "Installed PARSER_PYTHON_0.2.0.zip: PARSER_PYTHON_0.1.5 -> PARSER_PYTHON_0.2.0",
+      "drop": {
+        "zip": "PARSER_PYTHON_0.2.0.zip",
+        "before": "PARSER_PYTHON_0.1.5",
+        "after": "PARSER_PYTHON_0.2.0",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "START_HERE.md",
+          "app/Needs.py",
+          "app/Panel.py",
+          "app/PanelSession.py",
+          "app/README.md",
+          "app/parse_Python.py",
+          "app_tree/bat/COMMIT.bat",
+          "app_tree/dependencies.json",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.2.0.md",
+          "app_tree/tests/test_parser.py"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-04T22:44:16-06:00",
+      "zygote": "Z_2.19.126.22",
+      "what": "Opened with Zygote Z_2.19.126.22 (before: Z_2.19.126.21; forward)"
+    },
+    {
+      "when": "2026-12-04T22:59:57-06:00",
+      "zygote": "Z_2.19.126.22",
+      "what": "Installed PARSER_PYTHON_0.3.0.zip: PARSER_PYTHON_0.2.0 -> PARSER_PYTHON_0.3.0",
+      "drop": {
+        "zip": "PARSER_PYTHON_0.3.0.zip",
+        "before": "PARSER_PYTHON_0.2.0",
+        "after": "PARSER_PYTHON_0.3.0",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "START_HERE.md",
+          "app/Needs.py",
+          "app/README.md",
+          "app/parse_Python.py",
+          "app/Console.py",
+          "app/Install.py",
+          "app/OpenFile.py",
+          "app_tree/bat/COMMIT.bat",
+          "app_tree/bat/README.md",
+          "app_tree/dependencies.json",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.3.0.md",
+          "app_tree/tests/test_parser.py"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-05T00:11:37-06:00",
+      "zygote": "Z_2.19.126.23",
+      "what": "Opened with Zygote Z_2.19.126.23 (before: Z_2.19.126.22; forward)"
+    },
+    {
+      "when": "2026-12-05T00:29:22-06:00",
+      "zygote": "Z_2.19.126.23",
+      "what": "Installed PARSER_PYTHON_0.4.0.zip: PARSER_PYTHON_0.3.0 -> PARSER_PYTHON_0.4.0",
+      "drop": {
+        "zip": "PARSER_PYTHON_0.4.0.zip",
+        "before": "PARSER_PYTHON_0.3.0",
+        "after": "PARSER_PYTHON_0.4.0",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "START_HERE.md",
+          "app/Combine.py",
+          "app/Console.py",
+          "app/Install.py",
+          "app/FlowFile.py",
+          "app/FlowToPy.py",
+          "app/parse_Python.py",
+          "app/README.md",
+          "app_tree/bat/COMMIT.bat",
+          "app_tree/dependencies.json",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.4.0.md",
+          "app_tree/tests/test_parser.py"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-05T14:04:25-06:00",
+      "zygote": "Z_2.19.126.28",
+      "what": "Opened with Zygote Z_2.19.126.28 (before: Z_2.19.126.23; forward)"
+    },
+    {
+      "when": "2026-12-05T14:23:05-06:00",
+      "zygote": "Z_2.19.126.29",
+      "what": "Opened with Zygote Z_2.19.126.29 (before: Z_2.19.126.28; forward)"
+    },
+    {
+      "when": "2026-12-05T19:48:29-06:00",
+      "zygote": "Z_2.19.126.30",
+      "what": "Opened with Zygote Z_2.19.126.30 (before: Z_2.19.126.29; forward)"
+    },
+    {
+      "when": "2026-12-05T22:36:24-06:00",
+      "zygote": "Z_2.19.126.32",
+      "what": "Opened with Zygote Z_2.19.126.32 (before: Z_2.19.126.30; forward)"
+    },
+    {
+      "when": "2026-12-06T00:15:02-06:00",
+      "zygote": "Z_2.19.126.33",
+      "what": "Opened with Zygote Z_2.19.126.33 (before: Z_2.19.126.32; forward)"
+    },
+    {
+      "when": "2026-12-06T00:23:05-06:00",
+      "zygote": "Z_2.19.126.33",
+      "what": "Installed Parser_Python_12-05-0029_PARSER_PYTHON_0.5.0.zip: PARSER_PYTHON_0.4.0 -> PARSER_PYTHON_0.5.0",
+      "drop": {
+        "zip": "Parser_Python_12-05-0029_PARSER_PYTHON_0.5.0.zip",
+        "before": "PARSER_PYTHON_0.4.0",
+        "after": "PARSER_PYTHON_0.5.0",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "app/Install.py",
+          "app/README.md",
+          "app/InstallPanel.py",
+          "app/Console.py",
+          "app/parse_Python.py",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.5.0.md",
+          "app_tree/tests/test_parser.py",
+          "app_tree/dependencies.json",
+          "app_tree/bat/COMMIT.bat",
+          "START_HERE.md"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-06T10:42:27-06:00",
+      "zygote": "Z_2.19.126.36",
+      "what": "Opened with Zygote Z_2.19.126.36 (before: Z_2.19.126.33; forward)"
+    },
+    {
+      "when": "2026-12-06T10:56:03-06:00",
+      "zygote": "Z_2.19.126.37",
+      "what": "Opened with Zygote Z_2.19.126.37 (before: Z_2.19.126.36; forward)"
+    },
+    {
+      "when": "2026-12-06T12:09:10-06:00",
+      "zygote": "Z_2.19.126.38",
+      "what": "Opened with Zygote Z_2.19.126.38 (before: Z_2.19.126.37; forward)"
+    },
+    {
+      "when": "2026-12-06T12:50:44-06:00",
+      "zygote": "Z_2.19.126.39",
+      "what": "Opened with Zygote Z_2.19.126.39 (before: Z_2.19.126.38; forward)"
+    },
+    {
+      "when": "2026-12-06T12:51:48-06:00",
+      "zygote": "Z_2.19.126.39",
+      "what": "Installed Parser_Python_12-06-1056_PARSER_PYTHON_0.6.0.zip: PARSER_PYTHON_0.5.0 -> PARSER_PYTHON_0.6.0",
+      "drop": {
+        "zip": "Parser_Python_12-06-1056_PARSER_PYTHON_0.6.0.zip",
+        "before": "PARSER_PYTHON_0.5.0",
+        "after": "PARSER_PYTHON_0.6.0",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "app/README.md",
+          "app/Stamp.py",
+          "app/parse_Python.py",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.6.0.md",
+          "app_tree/tests/test_parser.py",
+          "app_tree/dependencies.json",
+          "app_tree/bat/COMMIT.bat",
+          "START_HERE.md"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-06T13:19:26-06:00",
+      "zygote": "Z_2.19.126.40",
+      "what": "Opened with Zygote Z_2.19.126.40 (before: Z_2.19.126.39; forward)"
+    },
+    {
+      "when": "2026-12-06T14:34:14-06:00",
+      "zygote": "Z_2.19.126.43",
+      "what": "Opened with Zygote Z_2.19.126.43 (before: Z_2.19.126.40; forward)"
+    },
+    {
+      "when": "2026-12-06T15:44:06-06:00",
+      "zygote": "Z_2.19.126.44",
+      "what": "Opened with Zygote Z_2.19.126.44 (before: Z_2.19.126.43; forward)"
+    },
+    {
+      "when": "2026-12-06T18:12:49-06:00",
+      "zygote": "Z_2.19.126.44",
+      "what": "Installed Parser_Python_12-06-1438_PARSER_PYTHON_0.8.0_KNOO.zip: PARSER_PYTHON_0.6.0 -> PARSER_PYTHON_0.8.0",
+      "drop": {
+        "zip": "Parser_Python_12-06-1438_PARSER_PYTHON_0.8.0_KNOO.zip",
+        "before": "PARSER_PYTHON_0.6.0",
+        "after": "PARSER_PYTHON_0.8.0",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "START_HERE.md",
+          "app/Progress.py",
+          "app/Detect.py",
+          "app/Recover.py",
+          "app/PyToFlow.py",
+          "app/parse_Python.py",
+          "app/README.md",
+          "app_tree/bat/COMMIT.bat",
+          "app_tree/dependencies.json",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.7.0.md",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.8.0.md",
+          "app_tree/tests/test_parser.py"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-06T21:09:38-06:00",
+      "zygote": "Z_2.19.126.45",
+      "what": "Opened with Zygote Z_2.19.126.45 (before: Z_2.19.126.44; forward)"
+    },
+    {
+      "when": "2026-12-06T22:42:39-06:00",
+      "zygote": "Z_2.19.126.46",
+      "what": "Opened with Zygote Z_2.19.126.46 (before: Z_2.19.126.45; forward)"
+    },
+    {
+      "when": "2026-12-06T22:45:03-06:00",
+      "zygote": "Z_2.19.126.46",
+      "what": "Installed Parser_Python_12-06-1438_PARSER_PYTHON_0.9.0_KNOO.zip: PARSER_PYTHON_0.8.0 -> PARSER_PYTHON_0.9.0",
+      "drop": {
+        "zip": "Parser_Python_12-06-1438_PARSER_PYTHON_0.9.0_KNOO.zip",
+        "before": "PARSER_PYTHON_0.8.0",
+        "after": "PARSER_PYTHON_0.9.0",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "START_HERE.md",
+          "app/Combine.py",
+          "app/parse_Python.py",
+          "app/README.md",
+          "app_tree/bat/COMMIT.bat",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.9.0.md",
+          "app_tree/tests/test_parser.py"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-06T23:13:34-06:00",
+      "zygote": "Z_2.19.126.46",
+      "what": "Installed Parser_Python_12-06-1438_PARSER_PYTHON_0.9.1_KNOO.zip: PARSER_PYTHON_0.9.0 -> PARSER_PYTHON_0.9.1",
+      "drop": {
+        "zip": "Parser_Python_12-06-1438_PARSER_PYTHON_0.9.1_KNOO.zip",
+        "before": "PARSER_PYTHON_0.9.0",
+        "after": "PARSER_PYTHON_0.9.1",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "START_HERE.md",
+          "app/Combine.py",
+          "app/parse_Python.py",
+          "app_tree/bat/COMMIT.bat",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.9.1.md",
+          "app_tree/tests/test_parser.py"
+        ],
+        "kept": [],
+        "overridden": []
+      }
     }
   ]
 }

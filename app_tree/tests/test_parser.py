@@ -3,21 +3,33 @@ Run: python test_parser.py   (Black must be installed)"""
 
 import glob
 import io
+import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 APP = os.path.join(ROOT, "app")
 sys.path.insert(0, APP)
 
+import Combine  # noqa: E402
+import Console  # noqa: E402
+import Detect  # noqa: E402
 import FlowFile  # noqa: E402
 import FlowToPy  # noqa: E402
+import Install  # noqa: E402
+import InstallPanel  # noqa: E402
+import Needs  # noqa: E402
+import OpenFile  # noqa: E402
+import Progress  # noqa: E402
 import PyComments  # noqa: E402
+import Recover  # noqa: E402
+import Stamp  # noqa: E402
 import RoundTrip  # noqa: E402
 import SameProgram  # noqa: E402
 import parse_Python  # noqa: E402
@@ -336,7 +348,7 @@ class RunTests(unittest.TestCase):
 
     def run_main(self, argv):
         out = io.StringIO()
-        with redirect_stdout(out):
+        with redirect_stdout(out), mock.patch("builtins.input", return_value="yes"):
             code = parse_Python.main(argv)
         return code, out.getvalue()
 
@@ -344,7 +356,17 @@ class RunTests(unittest.TestCase):
         code, out = self.run_main(["parse_Python.py"])
         self.assertIn("parse_Python", out)
         self.assertEqual(os.listdir(self.folder), ["case.py"])
-        self.assertEqual(self.run_main(["p", "a", "b"])[0], 0)
+
+    def test_a_second_run_with_the_flow_file_present_overwrites_without_asking(self):
+        self.run_main(["p", self.path])
+        with mock.patch("builtins.input", side_effect=AssertionError("a question was asked")):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = parse_Python.main(["p", self.path])
+        self.assertEqual(code, 0)
+        self.assertNotIn("This will overwrite", out.getvalue())
+        self.assertIn("replaced   case.py.vfc", out.getvalue())
+        self.assertIn("PERFECT", out.getvalue())
 
     def test_a_run_writes_the_flow_file_and_never_changes_the_source(self):
         code, out = self.run_main(["p", self.path])
@@ -369,7 +391,7 @@ class RunTests(unittest.TestCase):
 
     def test_a_file_that_is_not_python_stops_and_writes_no_flow_file(self):
         with open(self.path, "w") as handle:
-            handle.write("def (:\n")
+            handle.write("function f(x) {\n  return x;\n}\nvar a = 1;\n")
         code, out = self.run_main(["p", self.path])
         self.assertEqual(code, 1)
         self.assertFalse(os.path.exists(self.path + ".vfc"))
@@ -378,6 +400,829 @@ class RunTests(unittest.TestCase):
         code, out = self.run_main(["p", os.path.join(self.folder, "nope.py")])
         self.assertEqual(code, 1)
         self.assertIn("no such file", out)
+
+
+class NeedsTests(unittest.TestCase):
+    def declare(self, entries):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "dependencies.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"dependencies": entries}, handle)
+        return Needs.Declaration(path)
+
+    def test_the_project_declares_black_as_a_need_with_its_pip_package(self):
+        needs = Needs.Declaration().required()
+        black = [need for need in needs if "black" in need.modules]
+        self.assertEqual(len(black), 1)
+        self.assertEqual(black[0].package, "black")
+
+    def test_only_required_runtime_entries_with_imports_count(self):
+        declaration = self.declare(
+            [
+                {"name": "a", "type": "runtime", "kind": "required", "path": "pip package aa", "imports": ["aa"]},
+                {"name": "b", "type": "runtime", "kind": "optional", "path": "pip package bb", "imports": ["bb"]},
+                {"name": "c", "type": "folder", "kind": "required", "path": "app"},
+                {"name": "d", "type": "runtime", "kind": "required", "path": "python"},
+            ]
+        )
+        self.assertEqual([need.name for need in declaration.required()], ["a"])
+
+    def test_missing_lists_a_module_that_cannot_be_found_and_not_one_that_can(self):
+        declaration = self.declare(
+            [
+                {"name": "here", "type": "runtime", "kind": "required", "path": "pip package json", "imports": ["json"]},
+                {"name": "gone", "type": "runtime", "kind": "required", "path": "pip package nothing_here_xyz", "imports": ["nothing_here_xyz"]},
+            ]
+        )
+        self.assertEqual([need.name for need in declaration.missing()], ["gone"])
+
+    def test_a_missing_declaration_file_stops_loudly(self):
+        with self.assertRaises(FileNotFoundError):
+            Needs.Declaration(os.path.join(tempfile.gettempdir(), "no_such_dir_xyz", "d.json")).required()
+
+    def test_the_install_command_is_one_pip_call_and_none_without_a_package(self):
+        command = Needs.install_command(Needs.Need("n", "black", ("black",), ""))
+        self.assertEqual(command, [sys.executable, "-m", "pip", "install", "black"])
+        self.assertIsNone(Needs.install_command(Needs.Need("n", "", ("x",), "")))
+
+
+BLACK_NEED = Needs.Need("Black", "black", ("black",), "the parser needs Black")
+
+
+class FakeDeclaration:
+    """missing() answers from a list that the test empties when the install 'worked'."""
+
+    def __init__(self, missing):
+        self.left = list(missing)
+
+    def missing(self):
+        return list(self.left)
+
+
+class ScriptedAsker:
+    """Stands in for the console: answers the questions it is given from a list, and remembers them."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.asked = []
+
+    def ask(self, question):
+        self.asked.append(question)
+        return self.answers.pop(0)
+
+
+def printed(function, *args):
+    out = io.StringIO()
+    with redirect_stdout(out):
+        result = function(*args)
+    return result, out.getvalue()
+
+
+class AskerTests(unittest.TestCase):
+    def ask(self, typed):
+        with mock.patch("builtins.input", side_effect=typed):
+            return printed(Console.Asker.ask, "Go on?")
+
+    def test_yes_and_y_say_yes_in_any_case(self):
+        for word in ("yes", "Y", " YES "):
+            self.assertTrue(self.ask([word])[0], word)
+
+    def test_no_and_anything_else_say_no_and_a_strange_word_is_said(self):
+        self.assertFalse(self.ask(["no"])[0])
+        result, out = self.ask(["maybe"])
+        self.assertFalse(result)
+        self.assertIn("not understood", out)
+
+    def test_a_console_with_no_input_says_no_and_says_so(self):
+        result, out = self.ask(EOFError())
+        self.assertFalse(result)
+        self.assertIn("no input", out)
+
+    def test_a_console_with_no_stdin_object_says_no_and_does_not_fail(self):
+        result, out = self.ask(RuntimeError("lost sys.stdin"))
+        self.assertFalse(result)
+        self.assertIn("no input", out)
+        with mock.patch("builtins.input", side_effect=RuntimeError("lost sys.stdin")):
+            printed(Console.wait_for_enter)
+
+    def test_the_question_is_printed_as_it_is_with_nothing_added(self):
+        _, out = self.ask(["yes"])
+        self.assertEqual(out, "Go on?\n")
+
+    def test_there_is_no_zygote_marker_or_buttons_note_anywhere(self):
+        for path in sorted(glob.glob(os.path.join(APP, "*.py"))):
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertNotIn("console_questions", text, path)
+            self.assertNotIn("buttons are off", text, path)
+        with open(os.path.join(ROOT, "app_tree", "dependencies.json"), encoding="utf-8") as handle:
+            self.assertNotIn("console_questions", handle.read())
+
+    def test_wait_for_enter_holds_for_one_input_and_goes_on_without_input(self):
+        with mock.patch("builtins.input", return_value="") as reader:
+            printed(Console.wait_for_enter)
+            reader.assert_called_once()
+        with mock.patch("builtins.input", side_effect=EOFError()):
+            printed(Console.wait_for_enter)
+
+
+class InstallTests(unittest.TestCase):
+    def test_nothing_missing_asks_and_starts_nothing(self):
+        asker = ScriptedAsker([])
+        with mock.patch.object(Install.subprocess, "run") as run:
+            result, _ = printed(Install.ensure, FakeDeclaration([]), asker)
+        self.assertTrue(result)
+        run.assert_not_called()
+        self.assertEqual(asker.asked, [])
+
+    def test_no_stops_prints_the_pip_line_and_starts_nothing(self):
+        asker = ScriptedAsker([False])
+        with mock.patch.object(Install.subprocess, "run") as run:
+            result, out = printed(Install.ensure, FakeDeclaration([BLACK_NEED]), asker)
+        self.assertFalse(result)
+        run.assert_not_called()
+        self.assertIn("pip install black", out)
+        self.assertIn("pip install black", asker.asked[0])
+
+    def test_yes_runs_one_pip_process_into_this_python_and_goes_on(self):
+        declaration = FakeDeclaration([BLACK_NEED])
+        asker = ScriptedAsker([True])
+
+        def worked(command):
+            declaration.left = []
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(Install.subprocess, "run", side_effect=worked) as run:
+            result, _ = printed(Install.ensure, declaration, asker)
+        self.assertTrue(result)
+        run.assert_called_once_with([sys.executable, "-m", "pip", "install", "black"])
+
+    def test_a_failed_install_says_so_and_stops(self):
+        with mock.patch.object(Install.subprocess, "run", return_value=mock.Mock(returncode=3)):
+            result, out = printed(Install.ensure, FakeDeclaration([BLACK_NEED]), ScriptedAsker([True]))
+        self.assertFalse(result)
+        self.assertIn("FAILED", out)
+        self.assertIn("3", out)
+
+    def test_an_install_that_did_not_bring_the_module_stops(self):
+        with mock.patch.object(Install.subprocess, "run", return_value=mock.Mock(returncode=0)):
+            result, out = printed(Install.ensure, FakeDeclaration([BLACK_NEED]), ScriptedAsker([True]))
+        self.assertFalse(result)
+        self.assertIn("still not found", out)
+
+    def test_one_process_for_each_confirmed_package_and_none_for_a_no(self):
+        other = Needs.Need("Other", "other", ("other",), "")
+        declaration = FakeDeclaration([BLACK_NEED, other])
+        asker = ScriptedAsker([True, False])
+
+        def worked(command):
+            declaration.left = [n for n in declaration.left if n.package != command[-1]]
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(Install.subprocess, "run", side_effect=worked) as run:
+            result, _ = printed(Install.ensure, declaration, asker)
+        self.assertFalse(result)
+        self.assertEqual(run.call_count, 1)
+
+    def test_a_need_with_no_pip_package_cannot_be_installed_here(self):
+        asker = ScriptedAsker([])
+        with mock.patch.object(Install.subprocess, "run") as run:
+            result, out = printed(Install.ensure, FakeDeclaration([Needs.Need("X", "", ("x",), "")]), asker)
+        self.assertFalse(result)
+        run.assert_not_called()
+        self.assertIn("no pip package", out)
+
+    def test_a_missing_declaration_file_stops_loudly(self):
+        declaration = Needs.Declaration(os.path.join(tempfile.gettempdir(), "no_such_dir_xyz", "d.json"))
+        result, out = printed(Install.ensure, declaration, ScriptedAsker([]))
+        self.assertFalse(result)
+        self.assertIn("dependencies file is missing", out)
+
+
+class OpenFileTests(unittest.TestCase):
+    def test_the_command_for_each_system(self):
+        self.assertIsNone(OpenFile.open_command("f.vfc", "win32"))
+        self.assertEqual(OpenFile.open_command("f.vfc", "darwin"), ["open", "f.vfc"])
+        self.assertEqual(OpenFile.open_command("f.vfc", "linux"), ["xdg-open", "f.vfc"])
+
+    def test_linux_starts_one_process_and_windows_none(self):
+        with mock.patch.object(OpenFile.sys, "platform", "linux"), mock.patch.object(OpenFile.subprocess, "Popen") as popen:
+            result, _ = printed(OpenFile.open_by_association, "f.vfc")
+        self.assertTrue(result)
+        popen.assert_called_once_with(["xdg-open", "f.vfc"])
+        with mock.patch.object(OpenFile.sys, "platform", "win32"), mock.patch.object(OpenFile.os, "startfile", create=True) as start, mock.patch.object(OpenFile.subprocess, "Popen") as popen:
+            result, _ = printed(OpenFile.open_by_association, "f.vfc")
+        self.assertTrue(result)
+        start.assert_called_once_with("f.vfc")
+        popen.assert_not_called()
+
+    def test_a_system_that_cannot_open_it_is_said(self):
+        with mock.patch.object(OpenFile.sys, "platform", "linux"), mock.patch.object(OpenFile.subprocess, "Popen", side_effect=FileNotFoundError("no xdg-open")):
+            result, out = printed(OpenFile.open_by_association, "f.vfc")
+        self.assertFalse(result)
+        self.assertIn("FAILED", out)
+
+    def test_only_this_module_looks_at_the_platform(self):
+        for path in sorted(glob.glob(os.path.join(APP, "*.py"))):
+            name = os.path.basename(path)
+            if name in ("OpenFile.py", "SameProgram.py"):
+                continue
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertNotIn("sys.platform", text, name)
+            self.assertNotIn("os.startfile", text, name)
+
+
+class MainRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = os.path.join(self.folder, "case.py")
+        with open(self.path, "w") as handle:
+            handle.write("def f(a):\n    return a\n")
+
+    def test_version_prints_the_version_file_first_line_and_parses_nothing(self):
+        code, out = printed(parse_Python.main, ["p", "--version"])
+        with open(os.path.join(ROOT, ".zygote", "VERSION.txt"), encoding="utf-8") as handle:
+            first = handle.readline().strip()
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), first)
+
+    def test_a_file_name_goes_to_the_command_line_without_open(self):
+        with mock.patch.object(parse_Python, "command_line", return_value=0) as line:
+            parse_Python.main(["p", "x.py"])
+            line.assert_called_once_with("x.py", False, Combine.DEFAULT, screen=mock.ANY)
+
+    def test_open_goes_with_the_file_in_either_place(self):
+        for argv in (["p", "--open", "x.py"], ["p", "x.py", "--open"]):
+            with mock.patch.object(parse_Python, "command_line", return_value=0) as line:
+                parse_Python.main(argv)
+                line.assert_called_once_with("x.py", True, Combine.DEFAULT, screen=mock.ANY)
+
+    def test_no_input_says_so_shows_the_format_and_help_and_waits_for_enter(self):
+        for argv in (["p"], ["p", "--open"], ["p", "--no-panel", "x.py"], ["p", "a", "b"], ["p", "--open", "--open", "x.py"], ["p", "--version", "x.py"], ["p", "x.py", "--combine", "--combine"], ["p", "--combine", "set"]):
+            with self.subTest(argv):
+                with mock.patch("builtins.input", return_value="") as reader:
+                    code, out = printed(parse_Python.main, argv)
+                self.assertEqual(code, 0 if len(argv) == 1 else 2)
+                self.assertIn("There is no input file", out)
+                self.assertIn("python app\\parse_Python.py <file.py>", out)
+                self.assertIn("--open", out)
+                reader.assert_called_once()
+        self.assertEqual(os.listdir(self.folder), ["case.py"])
+
+    def test_no_panel_is_gone(self):
+        self.assertFalse(hasattr(parse_Python, "NO_PANEL"))
+        self.assertFalse(hasattr(parse_Python, "open_panel"))
+        for name in ("Panel.py", "PanelSession.py"):
+            self.assertFalse(os.path.exists(os.path.join(APP, name)), name)
+
+    def test_the_program_has_no_timer_and_tk_only_in_the_install_window(self):
+        """The one window the parser has is InstallPanel (VFlow's pythonw run has no console): tkinter is named there and nowhere else."""
+        for path in sorted(glob.glob(os.path.join(APP, "*.py"))):
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertNotIn(".after(", text, path)
+            self.assertNotIn("threading", text, path)
+            if os.path.basename(path) != "InstallPanel.py":
+                self.assertNotIn("tkinter", text, path)
+
+    def test_no_function_is_defined_inside_a_function(self):
+        import ast
+
+        for path in sorted(glob.glob(os.path.join(APP, "*.py"))):
+            with open(path, encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.Lambda)):
+                    for inner in ast.walk(node):
+                        self.assertFalse(inner is not node and isinstance(inner, ast.FunctionDef), path)
+
+
+class OverwriteAndOpenTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = os.path.join(self.folder, "case.py")
+        self.source = "def f(a):\n    return a\n"
+        with open(self.path, "w") as handle:
+            handle.write(self.source)
+        self.flow = self.path + ".vfc"
+
+    def run_it(self, answers, wants_open=False):
+        asker = ScriptedAsker(answers)
+        code, out = printed(parse_Python.command_line, self.path, wants_open, None, asker)
+        return code, out, asker
+
+    def test_no_flow_file_yet_asks_nothing_and_writes_it(self):
+        code, out, asker = self.run_it([])
+        self.assertEqual(code, 0)
+        self.assertEqual(asker.asked, [])
+        self.assertTrue(os.path.exists(self.flow))
+
+    def test_an_existing_flow_file_is_overwritten_and_nothing_is_asked(self):
+        with open(self.flow, "w") as handle:
+            handle.write("old")
+        code, out, asker = self.run_it([])
+        self.assertEqual(code, 0)
+        self.assertEqual(asker.asked, [])
+        self.assertIn("replaced   case.py.vfc", out)
+        with open(self.flow) as handle:
+            self.assertNotEqual(handle.read(), "old")
+
+    def test_open_after_an_overwrite_still_opens_the_new_flow_file(self):
+        with open(self.flow, "w") as handle:
+            handle.write("old")
+        with mock.patch.object(parse_Python.OpenFile, "open_by_association") as opener:
+            self.run_it([], wants_open=True)
+        opener.assert_called_once_with(self.flow)
+
+    def test_open_opens_the_flow_file_after_a_perfect_parse_and_only_then(self):
+        with mock.patch.object(parse_Python.OpenFile, "open_by_association") as opener:
+            self.run_it([], wants_open=True)
+            opener.assert_called_once_with(self.flow)
+        with mock.patch.object(parse_Python.OpenFile, "open_by_association") as opener:
+            os.remove(self.flow)
+            self.run_it([], wants_open=False)
+            opener.assert_not_called()
+
+    def test_open_does_not_open_when_the_parse_is_not_perfect(self):
+        with mock.patch.object(parse_Python, "run", side_effect=parse_Python.Failure("check", "different")), mock.patch.object(parse_Python.OpenFile, "open_by_association") as opener:
+            code, out, _ = self.run_it([], wants_open=True)
+        self.assertEqual(code, 1)
+        self.assertIn("not opened", out)
+        self.assertEqual(out.strip().split("\n")[-1], "FAILED (check): different")
+        opener.assert_not_called()
+
+    def test_a_missing_component_is_asked_before_the_parse_and_a_no_stops_it(self):
+        with mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), mock.patch.object(Install.subprocess, "run") as run:
+            code, out, asker = self.run_it([False])
+        self.assertEqual(code, 1)
+        run.assert_not_called()
+        self.assertIn("pip install black", out)
+        self.assertFalse(os.path.exists(self.flow))
+
+    def test_a_missing_component_and_yes_installs_then_the_original_run_goes_on(self):
+        state = {"missing": [BLACK_NEED]}
+
+        def gone(self):
+            return state["missing"]
+
+        def worked(command):
+            state["missing"] = []
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(parse_Python.Needs.Declaration, "missing", gone), mock.patch.object(Install.subprocess, "run", side_effect=worked) as run:
+            code, out, _ = self.run_it([True])
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("PERFECT", out)
+        self.assertTrue(os.path.exists(self.flow))
+
+
+class CombineTests(unittest.TestCase):
+    SAMPLE = (
+        "import os\nimport sys\n\n\ndef f(node, self):\n    start_line = node.lineno - 1\n    end_line = node.end_lineno - 1  # keep\n"
+        "    indent = self._get_indent(start_line)\n    # a note\n    print(indent)\n    if start_line:\n        a = 1\n        b = 2\n"
+        '    c = """one\ntwo"""\n    d = 5\n    return end_line\n\n\nx = 1\n'
+    )
+
+    def collapsed(self, text, types=("set",)):
+        return Combine.collapse(rows(text), types)
+
+    def test_the_linear_kinds_are_derived_and_never_a_compound_row(self):
+        self.assertEqual(sorted(Combine.LINEAR), ["event", "output", "process", "set"])
+        for kind in ("input", "end", "branch", "path", "bend", "loop", "lend", "generic"):
+            self.assertNotIn(kind, Combine.LINEAR)
+        self.assertEqual(Combine.unknown(["set", "branch", "x"]), ["branch", "x"])
+
+    def test_a_run_of_two_or_more_is_wrapped_and_a_single_row_is_left_alone(self):
+        result = self.collapsed("a = 1\nb = 2\nprint(a)\n")
+        self.assertEqual([r.kind for r in result.rows], ["note", "generic", "generic", "generic", "note"])
+        self.assertEqual((result.runs, result.rows_in_runs), (1, 3))
+        single = self.collapsed("a = 1\n")
+        self.assertEqual([r.kind for r in single.rows], ["set"])
+        self.assertEqual(single.runs, 0)
+
+    def test_the_marks_are_the_begin_and_end_inline_notes(self):
+        result = self.collapsed("a = 1\nb = 2\n")
+        self.assertEqual((result.rows[0].text, result.rows[-1].text), (";@begininline", ";@endinline"))
+
+    def test_each_row_keeps_its_kind_in_its_comment_then_a_space_then_its_own_comment(self):
+        result = self.collapsed("a = 1\nb = 2  # tail\n# own\nc = 3\n")
+        comments = [r.comment for r in result.rows if r.kind == "generic"]
+        self.assertEqual(comments, ["set", "set  tail", "set  own", "set"])
+
+    def test_only_the_named_types_run_and_a_mix_runs_together(self):
+        text = "import os\na = 1\nb = 2\n"
+        self.assertEqual(self.collapsed(text, ("set",)).rows_in_runs, 2)
+        self.assertEqual(self.collapsed(text, ("event",)).runs, 0)
+        both = self.collapsed(text, ("set", "event"))
+        self.assertEqual((both.runs, both.rows_in_runs), (1, 3))
+
+    def test_a_compound_row_ends_a_run_and_is_never_inside_one(self):
+        text = "a = 1\nb = 2\nif a:\n    c = 3\n    d = 4\nwhile a:\n    e = 5\n    f = 6\ndef g():\n    h = 7\n    i = 8\n"
+        result = self.collapsed(text)
+        self.assertEqual(result.runs, 4)
+        inside = False
+        for row in result.rows:
+            if row.kind == "note":
+                inside = row.text == ";@begininline"
+            elif inside:
+                self.assertEqual(row.kind, "generic")
+        self.assertFalse(inside)
+
+    def test_the_first_line_of_a_statement_over_several_lines_is_not_collapsed(self):
+        result = self.collapsed('a = 1\nb = 2\nc = """one\ntwo"""\nd = 4\ne = 5\n')
+        self.assertEqual([r.text for r in result.rows if r.kind == "set"], ['c = """one'])
+
+    def test_a_note_or_generic_row_ends_a_run(self):
+        result = self.collapsed("a = 1\nb = 2\nv = [\n    1,\n    2,\n]\nc = 3\nd = 4\n")
+        self.assertEqual(result.runs, 2)
+
+    def test_the_export_is_the_same_before_and_after_the_combine(self):
+        formatted = RoundTrip.black_text(self.SAMPLE)
+        before = FlowToPy.export(parse_Python.rows_of(formatted))
+        for types in (("set",), ("set", "event"), ("event",)):
+            after = FlowToPy.export(Combine.collapse(parse_Python.rows_of(formatted), types).rows)
+            self.assertEqual(before, after, types)
+
+    def test_a_generic_row_in_an_inline_box_whose_comment_is_no_kind_stays_generic(self):
+        rows_in = [Row("note", ";@begininline", None), Row("generic", "x = 1", "just a word"), Row("generic", "y = 2", None), Row("note", ";@endinline", None)]
+        self.assertEqual(FlowToPy.export(rows_in), "x = 1\ny = 2\n")
+
+    def test_every_sample_and_the_parser_itself_round_trip_with_every_linear_kind_combined(self):
+        paths = sorted(glob.glob(os.path.join(ROOT, "test_files", "*.py"))) + sorted(glob.glob(os.path.join(APP, "*.py")))
+        for path in paths:
+            with self.subTest(os.path.basename(path)):
+                with open(path, encoding="utf-8") as handle:
+                    formatted = RoundTrip.black_text(handle.read())
+                folder = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, folder)
+                flow = os.path.join(folder, "case.vfc")
+                collapsed = Combine.collapse(parse_Python.rows_of(formatted), Combine.LINEAR)
+                FlowFile.write_file(flow, collapsed.rows, "_case.py")
+                result = RoundTrip.check(formatted, flow)
+                self.assertEqual(result.problem, "")
+                self.assertEqual(result.difference, [], "\n".join(result.difference))
+
+    def test_arguments_the_file_first_then_combine_and_its_types(self):
+        read = parse_Python.read_arguments
+        self.assertEqual(read(["x.py", "--combine"]), ("x.py", False, ("set", "process")))
+        self.assertEqual(read(["x.py", "--combine", "set", "event"]), ("x.py", False, ("set", "event")))
+        self.assertEqual(read(["--open", "x.py", "--combine", "set"]), ("x.py", True, ("set",)))
+        self.assertEqual(read(["x.py", "--combine", "set", "--open"]), ("x.py", True, ("set",)))
+        self.assertEqual(read(["x.py"]), ("x.py", False, Combine.DEFAULT))
+        self.assertEqual(read(["x.py", "--no-combine"]), ("x.py", False, None))
+        self.assertEqual(read(["--no-combine", "--open", "x.py"]), ("x.py", True, None))
+        self.assertIsNone(read(["x.py", "--no-combine", "--combine"]))
+        self.assertIsNone(read(["x.py", "--no-combine", "--no-combine"]))
+        self.assertIsNone(read(["--combine"]))
+        self.assertIsNone(read(["x.py", "--combine", "--combine"]))
+        self.assertIsNone(read(["x.py", "y.py", "--combine"]))
+
+    def test_the_combine_is_on_by_default_for_sets_and_processes(self):
+        self.assertEqual(Combine.DEFAULT, ("set", "process"))
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "case.py")
+        with open(path, "w") as handle:
+            handle.write("a = 1\nprint(a)\nb = 2\nreturn_value = b\n")
+        code, out = printed(parse_Python.main, ["p", path])
+        self.assertEqual(code, 0)
+        self.assertIn("inline boxes", out)
+        with open(path + ".vfc") as handle:
+            text = handle.read()
+        self.assertIn(";@begininline", text)
+        self.assertIn("// set", text)
+
+    def test_a_comment_only_row_does_not_end_a_run_and_output_is_combined_only_when_named(self):
+        from FlowFile import Row
+        rows_in = [Row("output", "a", None), Row("set", "", "a comment"), Row("output", "b", None)]
+        self.assertEqual(Combine.collapse(rows_in, Combine.DEFAULT).runs, 0)
+        found = Combine.collapse(rows_in, ("output",))
+        self.assertEqual(found.runs, 1)
+        self.assertEqual(found.rows_in_runs, 3)
+        middle = found.rows[2]
+        self.assertEqual((middle.kind, middle.text, middle.comment), ("generic", "", "set a comment"))
+        lone = [Row("set", "", "c"), Row("output", "a", None), Row("output", "b", None)]
+        self.assertEqual(Combine.collapse(lone, ("output",)).rows_in_runs, 3)
+        only_comments = [Row("set", "", "c"), Row("set", "", "d")]
+        self.assertEqual(Combine.collapse(only_comments, ("output",)).runs, 0)
+
+    def test_no_combine_writes_flat_rows_and_the_check_is_perfect(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "case.py")
+        with open(path, "w") as handle:
+            handle.write("a = 1\nb = 2\nprint(a)\n")
+        code, out = printed(parse_Python.main, ["p", path, "--no-combine"])
+        self.assertEqual(code, 0)
+        self.assertIn("PERFECT", out)
+        self.assertNotIn("inline boxes", out)
+        with open(path + ".vfc") as handle:
+            self.assertNotIn(";@begininline", handle.read())
+
+    def test_combine_and_no_combine_together_are_not_usable(self):
+        with mock.patch("builtins.input", return_value=""):
+            code, out = printed(parse_Python.main, ["p", "x.py", "--no-combine", "--combine"])
+        self.assertEqual(code, 2)
+
+    def test_a_file_after_the_types_is_taken_as_a_type_and_said(self):
+        with mock.patch("builtins.input", return_value=""):
+            code, out = printed(parse_Python.main, ["p", "--combine", "set", "x.py"])
+        self.assertEqual(code, 2)
+        self.assertIn("There is no input file", out)
+
+    def test_a_type_that_is_not_linear_is_said_and_nothing_is_parsed(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "case.py")
+        with open(path, "w") as handle:
+            handle.write("a = 1\nb = 2\n")
+        with mock.patch("builtins.input", return_value=""):
+            code, out = printed(parse_Python.main, ["p", path, "--combine", "branch"])
+        self.assertIn("linear rows only", out)
+        self.assertIn("branch", out)
+        self.assertEqual(os.listdir(folder), ["case.py"])
+
+    def test_a_run_with_combine_writes_the_boxes_and_the_check_is_perfect(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "case.py")
+        with open(path, "w") as handle:
+            handle.write(self.SAMPLE)
+        with mock.patch("builtins.input", return_value="yes"):
+            code, out = printed(parse_Python.main, ["p", path, "--combine"])
+        self.assertEqual(code, 0)
+        self.assertIn("PERFECT", out)
+        self.assertIn("inline boxes", out)
+        with open(path + ".vfc") as handle:
+            text = handle.read()
+        self.assertIn(";@begininline", text)
+        self.assertIn("generic(start_line = node.lineno - 1);// set", text)
+        with open(path) as handle:
+            self.assertEqual(handle.read(), self.SAMPLE)
+
+
+class FailureReportTests(unittest.TestCase):
+    """What a host that starts the parser with no console input (VFlow) relies on: exit 0 only for a clean verified parse, and a plain last line that says which step failed and why."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = os.path.join(self.folder, "case.py")
+        self.write("a = 1\nb = 2\n")
+
+    def write(self, text):
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def main(self, *extra):
+        """main() the way a host calls it: the console has no input."""
+        with mock.patch("builtins.input", side_effect=EOFError()):
+            return printed(parse_Python.main, ["p", self.path] + list(extra))
+
+    @staticmethod
+    def last(out):
+        return out.rstrip("\n").split("\n")[-1]
+
+    def test_a_clean_parse_exits_0_and_a_closed_console_is_never_waited_on(self):
+        code, out = self.main()
+        self.assertEqual(code, 0)
+        self.assertIn("PERFECT", out)
+        self.assertTrue(os.path.exists(self.path + ".vfc"))
+
+    def test_a_file_that_is_not_python_exits_1_and_the_last_line_says_detect_and_where_black_stopped(self):
+        self.write("function f(x) {\n  return x;\n}\nvar a = 1;\n")
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertTrue(self.last(out).startswith("FAILED (detect):"), self.last(out))
+        self.assertIn("1:9", self.last(out))
+        self.assertFalse(os.path.exists(self.path + ".vfc"))
+
+    def test_a_file_that_is_not_text_exits_1_and_says_read(self):
+        with open(self.path, "wb") as handle:
+            handle.write(b"\xff\xfe\x00bad")
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertTrue(self.last(out).startswith("FAILED (read):"), self.last(out))
+
+    def test_a_missing_file_exits_1_and_says_read(self):
+        os.remove(self.path)
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.last(out), "FAILED (read): no such file: %s" % self.path)
+
+    def test_the_parser_failing_on_a_construct_exits_1_says_parse_and_where_inside_the_parser(self):
+        with mock.patch.object(parse_Python, "rows_of", side_effect=ValueError("no row for this node")):
+            code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("FAILED (parse): ValueError: no row for this node", self.last(out))
+        self.assertIn("inside the parser:", self.last(out))
+        self.assertFalse(os.path.exists(self.path + ".vfc"))
+
+    def test_a_parse_that_exports_back_different_exits_1_and_the_last_line_says_check_and_the_line(self):
+        original = parse_Python.rows_of
+
+        def dropped(text, progress=None):
+            return [row for row in original(text, progress) if row.text != "b = 2"]
+
+        with mock.patch.object(parse_Python, "rows_of", dropped):
+            code, out = self.main()
+        self.assertEqual(code, 1)
+        last = self.last(out)
+        self.assertTrue(last.startswith("FAILED (check):"), last)
+        self.assertIn("different Python", last)
+        self.assertIn("line 2 of the source as Black writes it: b = 2", last)
+        self.assertIn("NOT PERFECT", out)
+
+    def test_a_long_difference_is_cut_and_the_summary_is_still_the_last_line(self):
+        self.write("".join("v%d = %d\n" % (n, n) for n in range(40)))
+        original = parse_Python.rows_of
+
+        def dropped(text, progress=None):
+            return [row for row in original(text, progress) if not row.text.startswith("v")]
+
+        with mock.patch.object(parse_Python, "rows_of", dropped):
+            code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("more lines of difference", out)
+        self.assertTrue(self.last(out).startswith("FAILED (check):"))
+        self.assertLessEqual(len(out.strip().split("\n")), 50)  #   the PROGRESS lines (at most 21) come first
+
+    def test_an_export_that_is_not_python_exits_1_and_the_last_line_says_so(self):
+        with mock.patch.object(RoundTrip, "check", return_value=RoundTrip.Check("x = (", ["-a", "+b"], "Black cannot read the export: bad")):
+            code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("its export is not Python: Black cannot read the export: bad", self.last(out))
+
+    def test_a_flow_file_that_cannot_be_written_exits_1_and_says_write(self):
+        with mock.patch.object(parse_Python.FlowFile, "write_file", side_effect=PermissionError("denied")):
+            code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertTrue(self.last(out).startswith("FAILED (write): PermissionError: denied"), self.last(out))
+
+    def test_an_old_flow_file_and_a_closed_console_is_overwritten_exit_0_nothing_waits(self):
+        with open(self.path + ".vfc", "w") as handle:
+            handle.write("old")
+        code, out = self.main()
+        self.assertEqual(code, 0)
+        self.assertNotIn("no answer", out)
+        with open(self.path + ".vfc") as handle:
+            self.assertNotEqual(handle.read(), "old")
+
+    def test_black_missing_and_a_closed_console_exit_1_with_the_pip_line_then_the_reason_last(self):
+        with mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), mock.patch.object(Install.subprocess, "run") as run, mock.patch.object(InstallPanel.Screen, "install", return_value=None):
+            code, out = self.main()  #   no window can open here: the console question stays, and counts as NO
+        self.assertEqual(code, 1)
+        run.assert_not_called()
+        self.assertIn("pip install black", out)
+        self.assertTrue(self.last(out).startswith("FAILED (needs):"), self.last(out))
+        self.assertFalse(os.path.exists(self.path + ".vfc"))
+
+    def test_nothing_waits_for_input_when_the_console_has_none(self):
+        with mock.patch("builtins.input", side_effect=AssertionError("waited for input")) as reader:
+            reader.side_effect = EOFError()
+            for argv in (["p", self.path], ["p", self.path, "--combine"], ["p", self.path, "--open"]):
+                with mock.patch.object(parse_Python.OpenFile, "open_by_association"):
+                    os.path.exists(self.path + ".vfc") and os.remove(self.path + ".vfc")
+                    code, _ = printed(parse_Python.main, argv)
+                self.assertEqual(code, 0, argv)
+
+    def test_the_last_line_of_a_failure_is_one_line(self):
+        self.write("def f(:\n  pass\n")
+        _, out = self.main()
+        self.assertNotIn("\n", self.last(out))
+
+    def test_describe_says_where_in_the_file_when_the_exception_knows(self):
+        self.assertEqual(parse_Python.describe(SyntaxError("bad", ("f.py", 7, 1, "x"))), "SyntaxError: bad (f.py, line 7)")
+        self.assertEqual(parse_Python.describe(ValueError("x")).split(" (inside")[0], "ValueError: x")
+        err = ValueError("x")
+        err.lineno = 9
+        self.assertIn("(line 9 of the file)", parse_Python.describe(err))
+
+
+    def test_a_clean_parse_ends_with_the_parsed_line_after_the_progress_lines(self):
+        self.write("".join("v%d = %d\n" % (n, n) for n in range(40)))
+        code, out = self.main()
+        lines = out.rstrip("\n").split("\n")
+        self.assertEqual(code, 0)
+        self.assertTrue(lines[-1].startswith("PARSED: 40 rows written to "), lines[-1])
+        self.assertIn("the round trip is PERFECT", lines[-1])
+        progress = [line for line in lines if line.startswith("PROGRESS ")]
+        self.assertEqual(progress[0], "PROGRESS 0%")
+        self.assertEqual(progress[-1], "PROGRESS 100%")
+        numbers = [int(line.split()[1].rstrip("%")) for line in progress]
+        self.assertEqual(numbers, sorted(set(numbers)))
+        self.assertLess(lines.index(progress[-1]), lines.index(lines[-1]))
+
+    def test_the_parsed_line_is_last_also_after_open(self):
+        with mock.patch.object(OpenFile, "open_by_association", return_value=True):
+            code, out = self.main("--open")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.rstrip("\n").split("\n")[-1].startswith("PARSED:"))
+
+    def test_a_failure_still_ends_with_the_failed_line_and_no_parsed_line(self):
+        self.write("function f(x) {\n  return x;\n}\nvar a = 1;\n")
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertTrue(self.last(out).startswith("FAILED ("))
+        self.assertNotIn("PARSED:", out)
+
+    def test_every_line_is_sent_at_once(self):
+        flushes = []
+
+        class Spy(io.StringIO):
+            def flush(self):
+                flushes.append(1)
+                super().flush()
+
+        spy = Spy()
+        with redirect_stdout(spy):
+            parse_Python.say("PROGRESS 5%")
+        self.assertEqual(len(flushes), 1)
+
+
+    @staticmethod
+    def read(path):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def broken(self):
+        self.write("import os\n\n\ndef f(x):\n    y = foo(a,\n            b c)\n    return y\n")
+
+    def test_a_broken_file_exits_0_writes_the_flow_file_and_the_last_line_says_recovered(self):
+        self.broken()
+        code, out = self.main()
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.exists(self.path + ".vfc"))
+        last = self.last(out)
+        self.assertTrue(last.startswith("RECOVERED: "), last)
+        self.assertIn("2 lines could not be parsed", last)
+        self.assertNotIn("PERFECT", out)
+        self.assertNotIn("PARSED:", out)
+
+    def test_the_progress_lines_still_come_first_and_reach_one_hundred(self):
+        self.broken()
+        code, out = self.main()
+        self.assertIn("PROGRESS 0%", out)
+        self.assertIn("PROGRESS 100%", out)
+
+    def test_the_recovered_rows_are_in_the_flow_file_with_their_comments(self):
+        self.broken()
+        self.main()
+        flow = FlowFile.read_rows(self.path + ".vfc")
+        self.assertEqual([r.comment for r in flow if r.comment], ["recovered line:     y = foo(a,", "recovered line:             b c)"])
+        self.assertIn("return y", [r.text for r in flow])
+
+    def test_the_round_trip_is_not_run_and_the_run_says_so(self):
+        self.broken()
+        with mock.patch.object(RoundTrip, "check", side_effect=AssertionError("must not run")):
+            code, out = self.main()
+        self.assertEqual(code, 0)
+        self.assertIn("check      not run", out)
+
+    def test_the_detector_line_is_printed_for_every_file_and_a_clean_file_is_not_recovered(self):
+        code, out = self.main()
+        self.assertIn("detect     100% Python", out)
+        self.assertNotIn("recover", out)
+        self.assertTrue(self.last(out).startswith("PARSED:"))
+
+    def test_a_file_that_is_not_python_exits_1_and_the_last_line_says_detect(self):
+        self.write("function f(x) {\n  return x;\n}\nvar a = 1;\n")
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertTrue(self.last(out).startswith("FAILED (detect): this does not look like Python"), self.last(out))
+        self.assertFalse(os.path.exists(self.path + ".vfc"))
+
+    def test_the_source_is_never_changed_by_a_recovery(self):
+        self.broken()
+        before = self.read(self.path)
+        self.main()
+        self.assertEqual(self.read(self.path), before)
+
+    def test_a_recovered_file_is_opened_when_asked(self):
+        self.broken()
+        with mock.patch.object(OpenFile, "open_by_association", return_value=True) as opened:
+            code, out = self.main("--open")
+        self.assertEqual(code, 0)
+        opened.assert_called_once_with(self.path + ".vfc")
+        self.assertTrue(self.last(out).startswith("RECOVERED:"))
+
+    def test_a_walk_failure_on_clean_python_is_still_a_failure_not_a_recovery(self):
+        with mock.patch.object(parse_Python, "rows_of", side_effect=ValueError("no row")):
+            code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertTrue(self.last(out).startswith("FAILED (parse):"))
+        self.assertNotIn("recover", out)
+
+    def test_combine_works_on_a_recovered_file(self):
+        self.write("a = 1\nb = 2\nc = = 3\n")
+        code, out = self.main("--combine")
+        self.assertEqual(code, 0)
+        self.assertTrue(self.last(out).startswith("RECOVERED:"))
 
 
 class SameProgramTests(unittest.TestCase):
@@ -407,6 +1252,527 @@ class SameProgramTests(unittest.TestCase):
         one = "def f():\n    a = 1\n    b = 2\n"
         two = "def f():\n    b = 2\n    a = 1\n"
         self.assertEqual(SameProgram.compare(one, two), ["different: f"])
+
+
+class PanelDeclaration:
+    """Needs for the window: required() lists them all, missing() those not 'installed' yet."""
+
+    def __init__(self, needs, missing):
+        self.needs = list(needs)
+        self.left = list(missing)
+
+    def required(self):
+        return list(self.needs)
+
+    def missing(self):
+        return list(self.left)
+
+
+class FakePip:
+    """Stands in for the pip process: says one line, and 'installs' (empties the missing list) unless told to fail."""
+
+    code = 0
+    declaration = None
+    started = []
+
+    def __init__(self, command, on_line):
+        self.command = command
+        self.on_line = on_line
+        self.stopped = False
+        FakePip.started.append(command)
+
+    def run(self):
+        self.on_line("pip says hello")
+        if FakePip.code == 0:
+            FakePip.declaration.left = []
+        return FakePip.code
+
+    def stop(self):
+        self.stopped = True
+
+
+class ConsoleCanAnswerTests(unittest.TestCase):
+    def test_a_terminal_can_answer(self):
+        with mock.patch.object(Console.sys, "stdin", mock.Mock(isatty=lambda: True)):
+            self.assertTrue(Console.can_answer())
+
+    def test_a_pipe_a_closed_input_and_no_input_object_cannot(self):
+        with mock.patch.object(Console.sys, "stdin", mock.Mock(isatty=lambda: False)):
+            self.assertFalse(Console.can_answer())
+        with mock.patch.object(Console.sys, "stdin", None):
+            self.assertFalse(Console.can_answer())
+        closed = mock.Mock()
+        closed.isatty.side_effect = ValueError("closed")
+        with mock.patch.object(Console.sys, "stdin", closed):
+            self.assertFalse(Console.can_answer())
+
+
+class ScreenRouteTests(unittest.TestCase):
+    """Install.ensure with a screen: nothing missing opens nothing; a window decides; no window keeps the console question."""
+
+    def test_nothing_missing_opens_no_window(self):
+        screen = mock.Mock()
+        result, _ = printed(Install.ensure, FakeDeclaration([]), ScriptedAsker([]), screen)
+        self.assertTrue(result)
+        screen.install.assert_not_called()
+
+    def test_the_window_answer_is_used_and_no_console_question_is_asked(self):
+        asker = ScriptedAsker([])
+        for outcome in (True, False):
+            screen = mock.Mock()
+            screen.install.return_value = outcome
+            result, _ = printed(Install.ensure, FakeDeclaration([BLACK_NEED]), asker, screen)
+            self.assertEqual(result, outcome)
+        self.assertEqual(asker.asked, [])
+
+    def test_no_window_possible_keeps_the_console_question(self):
+        screen = mock.Mock()
+        screen.install.return_value = None
+        asker = ScriptedAsker([False])
+        result, out = printed(Install.ensure, FakeDeclaration([BLACK_NEED]), asker, screen)
+        self.assertFalse(result)
+        self.assertEqual(len(asker.asked), 1)
+
+    def test_screen_without_tkinter_answers_none(self):
+        with mock.patch.dict(sys.modules, {"tkinter": None}):
+            self.assertIsNone(InstallPanel.Screen.install(FakeDeclaration([BLACK_NEED])))
+
+    def test_summary_names_what_is_not_installed_and_what_is_needed(self):
+        declaration = PanelDeclaration([BLACK_NEED, Needs.Need("Other", "other", ("other",), "")], [BLACK_NEED])
+        self.assertEqual(Install.summary(declaration), "Not installed: Black. Needs: Black, Other.")
+
+    def test_closed_window_is_a_not_installed_last_line_and_exit_1(self):
+        screen = mock.Mock()
+        screen.install.return_value = False
+        path = os.path.join(tempfile.mkdtemp(), "a.py")
+        with open(path, "w") as handle:
+            handle.write("a = 1\n")
+        out = io.StringIO()
+        with mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), redirect_stdout(out):
+            code = parse_Python.command_line(path, False, screen=screen)
+        self.assertEqual(code, 1)
+        last = out.getvalue().strip().splitlines()[-1]
+        self.assertTrue(last.startswith("FAILED (needs): Not installed: Black. Needs: Black"), last)
+        shutil.rmtree(os.path.dirname(path))
+
+
+class PipTests(unittest.TestCase):
+    def test_a_real_process_lines_and_exit_code(self):
+        lines = []
+        code = InstallPanel.Pip([sys.executable, "-c", "print('one'); print('two')"], lines.append).run()
+        self.assertEqual((code, lines), (0, ["one", "two"]))
+
+    def test_a_failing_process_gives_its_code(self):
+        self.assertEqual(InstallPanel.Pip([sys.executable, "-c", "import sys; sys.exit(3)"], lambda line: None).run(), 3)
+
+
+def a_window():
+    """A Tk module that can open a window here, or None (no tkinter, or no display)."""
+    try:
+        import tkinter
+        tkinter.Tk().destroy()
+    except Exception:
+        return None
+    return tkinter
+
+
+class PanelTests(unittest.TestCase):
+    def setUp(self):
+        self.tk = a_window()
+        if self.tk is None:
+            self.skipTest("no tkinter or no display here")
+        FakePip.started = []
+        FakePip.code = 0
+
+    def open(self, missing=True):
+        found = Needs.Need("Found", "found", ("os",), "")
+        needs = [BLACK_NEED, found]
+        declaration = PanelDeclaration(needs, [BLACK_NEED] if missing else [])
+        FakePip.declaration = declaration
+        panel = InstallPanel.Panel(declaration, command_for=Needs.install_command)
+        panel.build(self.tk)
+        return panel, declaration
+
+    def test_missing_is_marked_and_ticked_found_is_shown_as_found(self):
+        panel, _ = self.open()
+        (black, black_tick, black_missing), (found, found_tick, found_missing) = panel.rows
+        self.assertTrue(black_missing and black_tick.get())
+        self.assertFalse(found_missing or found_tick.get())
+        self.assertIn("MISSING", panel.row_text(black, True))
+        self.assertIn("found", panel.row_text(found, False))
+        panel.window.destroy()
+
+    def test_the_window_names_the_python_that_runs_the_parser(self):
+        panel, _ = self.open()
+        texts = [w.cget("text") for w in panel.window.winfo_children() if w.winfo_class() == "Label"]
+        self.assertTrue(any(sys.executable in text for text in texts))
+        panel.window.destroy()
+
+    def test_install_runs_one_pip_for_the_ticked_missing_one_and_the_window_ends_ok(self):
+        panel, _ = self.open()
+        with mock.patch.object(InstallPanel, "Pip", FakePip), redirect_stdout(io.StringIO()):
+            panel.install_pressed()
+        self.assertTrue(panel.result)
+        self.assertEqual(FakePip.started, [[sys.executable, "-m", "pip", "install", "black"]])
+
+    def test_unticked_package_is_not_installed_and_the_window_stays(self):
+        panel, _ = self.open()
+        panel.rows[0][1].set(False)
+        with mock.patch.object(InstallPanel, "Pip", FakePip), redirect_stdout(io.StringIO()):
+            panel.install_pressed()
+        self.assertEqual(FakePip.started, [])
+        self.assertFalse(panel.result)
+        self.assertIn("Still missing: Black", panel.log.get("1.0", "end"))
+        panel.window.destroy()
+
+    def test_a_failure_stays_in_the_window_and_nothing_is_retried(self):
+        panel, _ = self.open()
+        FakePip.code = 2
+        with mock.patch.object(InstallPanel, "Pip", FakePip), redirect_stdout(io.StringIO()):
+            panel.install_pressed()
+            panel.install_pressed()  #   a second press while it is over is its own press: it is the person's
+        self.assertFalse(panel.result)
+        self.assertIn("pip could not install black (exit code 2)", panel.log.get("1.0", "end"))
+        self.assertEqual(len(FakePip.started), 2)  #   one per press, never on its own
+        panel.window.destroy()
+
+    def test_pip_lines_are_shown_in_the_window(self):
+        panel, _ = self.open()
+        FakePip.code = 2
+        with mock.patch.object(InstallPanel, "Pip", FakePip), redirect_stdout(io.StringIO()):
+            panel.install_pressed()
+        self.assertIn("pip says hello", panel.log.get("1.0", "end"))
+        panel.window.destroy()
+
+    def test_closing_the_window_before_install_runs_no_pip(self):
+        panel, _ = self.open()
+        with mock.patch.object(InstallPanel, "Pip", FakePip):
+            panel.close()
+        self.assertEqual(FakePip.started, [])
+        self.assertFalse(panel.result)
+
+    def test_closing_during_the_install_stops_that_pip_and_ends(self):
+        panel, declaration = self.open()
+
+        class ClosingPip(FakePip):
+            def run(self):
+                panel.close()  #   the red X pressed while pip runs
+                return None if self.stopped else 0
+
+        with mock.patch.object(InstallPanel, "Pip", ClosingPip), redirect_stdout(io.StringIO()):
+            panel.install_pressed()
+        self.assertFalse(panel.result)
+        self.assertEqual(len(FakePip.started), 1)
+
+    def test_a_real_pip_stop_ends_the_process(self):
+        pip = InstallPanel.Pip([sys.executable, "-c", "import time\nfor i in range(100):\n    print(i, flush=True)\n    time.sleep(0.2)"], lambda line: pip.stop())
+        self.assertIsNone(pip.run())
+        self.assertIsNotNone(pip.child.poll())
+
+
+STAMP_HEX = "a" * 64
+
+
+def stamped(source, hex_text=STAMP_HEX):
+    """A code file as VFlow exports it: its stamp in a comment of the header."""
+    return "# VFlow export\n# ;@exportfingerprint sha256 %s\n%s" % (hex_text, source)
+
+
+class StampTests(unittest.TestCase):
+    def test_the_stamp_is_found_and_its_line_is_taken_out(self):
+        found, text = Stamp.Stamp.split(stamped("a = 1\n"))
+        self.assertEqual(found, STAMP_HEX)
+        self.assertNotIn("exportfingerprint", text)
+        self.assertEqual(text, "# VFlow export\na = 1\n")
+
+    def test_no_stamp_is_none_and_the_text_is_the_same(self):
+        self.assertEqual(Stamp.Stamp.split("a = 1\n"), (None, "a = 1\n"))
+
+    def test_a_mark_without_a_whole_fingerprint_is_not_a_stamp_and_stays(self):
+        text = "# ;@exportfingerprint sha256 1234\na = 1\n"
+        self.assertEqual(Stamp.Stamp.split(text), (None, text))
+
+    def test_a_capital_hex_is_read_as_lower_case(self):
+        self.assertEqual(Stamp.Stamp.split("# ;@exportfingerprint sha256 %s\n" % ("AB" * 32))[0], "ab" * 32)
+
+    def test_the_fingerprint_ignores_the_line_ending_and_sees_every_other_change(self):
+        self.assertEqual(Stamp.Stamp.fingerprint("a\r\nb\n"), Stamp.Stamp.fingerprint("a\nb\n"))
+        self.assertNotEqual(Stamp.Stamp.fingerprint("a\nb\n"), Stamp.Stamp.fingerprint("a\nc\n"))
+        self.assertEqual(len(Stamp.Stamp.fingerprint("x")), 64)
+
+    def test_the_backup_is_named_before_the_extension(self):
+        self.assertEqual(Stamp.Replace.backup_path("/x/test.py.vfc"), "/x/test.py.bak.vfc")
+
+
+class ReplaceRuleTests(unittest.TestCase):
+    """What happens to a flow file already on disk, from a code file with and without a stamp."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = os.path.join(self.folder, "case.py")
+        self.source = "def f(a):\n    return a\n"
+        self.flow = self.path + ".vfc"
+        self.backup = os.path.join(self.folder, "case.py.bak.vfc")
+
+    def write_source(self, text):
+        with open(self.path, "w") as handle:
+            handle.write(text)
+
+    def write_flow(self, text):
+        with open(self.flow, "w", newline="") as handle:
+            handle.write(text)
+
+    def parse(self):
+        asker = ScriptedAsker([])
+        code, out = printed(parse_Python.command_line, self.path, False, None, asker)
+        self.assertEqual(asker.asked, [])
+        return code, out
+
+    def read(self, path):
+        with open(path) as handle:
+            return handle.read()
+
+    def test_decide_new_fresh_same_edited_and_unreadable(self):
+        self.assertEqual(Stamp.Replace.decide(None, self.flow), Stamp.NEW)
+        self.write_flow("old\n")
+        self.assertEqual(Stamp.Replace.decide(None, self.flow), Stamp.FRESH)
+        self.assertEqual(Stamp.Replace.decide(Stamp.Stamp.fingerprint("old\n"), self.flow), Stamp.SAME)
+        self.assertEqual(Stamp.Replace.decide(STAMP_HEX, self.flow), Stamp.EDITED)
+        with open(self.flow, "wb") as handle:
+            handle.write(b"\xff\xfe\x00bad")
+        self.assertEqual(Stamp.Replace.decide(STAMP_HEX, self.flow), Stamp.EDITED)
+
+    def test_a_raw_file_with_no_stamp_overwrites_and_keeps_no_backup(self):
+        self.write_source(self.source)
+        self.write_flow("old\n")
+        code, out = self.parse()
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(self.backup))
+        self.assertNotIn("backup", out)
+
+    def test_a_stamp_that_matches_the_flow_on_disk_overwrites_quietly_with_no_backup(self):
+        self.write_flow("what VFlow exported\n")
+        self.write_source(stamped(self.source, Stamp.Stamp.fingerprint("what VFlow exported\n")))
+        code, out = self.parse()
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(self.backup))
+        self.assertIn("replaced", out)
+        self.assertNotEqual(self.read(self.flow), "what VFlow exported\n")
+
+    def test_a_stamp_that_does_not_match_keeps_the_edited_flow_as_the_backup_then_overwrites(self):
+        self.write_flow("edited in VFlow, never exported\n")
+        self.write_source(stamped(self.source))
+        code, out = self.parse()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.read(self.backup), "edited in VFlow, never exported\n")
+        self.assertIn("kept as case.py.bak.vfc", out)
+        self.assertNotEqual(self.read(self.flow), "edited in VFlow, never exported\n")
+
+    def test_the_one_backup_is_replaced_by_the_next_one_never_numbered(self):
+        self.write_source(stamped(self.source))
+        self.write_flow("first edit\n")
+        self.parse()
+        self.write_flow("second edit\n")
+        self.parse()
+        self.assertEqual(self.read(self.backup), "second edit\n")
+        self.assertEqual(sorted(name for name in os.listdir(self.folder) if "bak" in name), ["case.py.bak.vfc"])
+
+    def test_a_stamp_with_no_flow_file_on_disk_just_writes_it(self):
+        self.write_source(stamped(self.source))
+        code, out = self.parse()
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(self.backup))
+        self.assertNotIn("replaced", out)
+
+    def test_the_stamp_line_is_not_parsed_into_the_flow_and_the_source_is_untouched(self):
+        self.write_source(stamped(self.source))
+        before = self.read(self.path)
+        code, out = self.parse()
+        self.assertEqual(code, 0)
+        self.assertIn("PERFECT", out)
+        self.assertNotIn("exportfingerprint", self.read(self.flow))
+        self.assertEqual(self.read(self.path), before)
+
+    def test_a_parse_that_fails_keeps_no_backup_and_leaves_the_old_flow_file(self):
+        self.write_flow("edited\n")
+        self.write_source(stamped("function f(x) {\n  return x;\n}\nvar a = 1;\n"))
+        code, out = self.parse()
+        self.assertEqual(code, 1)
+        self.assertFalse(os.path.exists(self.backup))
+        self.assertEqual(self.read(self.flow), "edited\n")
+
+
+class ProgressTests(unittest.TestCase):
+    """0.7.0: the PROGRESS lines and the PARSED line a host (VFlow) reads from the output."""
+
+    def lines_of(self, total, reached):
+        said = []
+        progress = Progress.Progress(total, said.append)
+        progress.start()
+        for line in reached:
+            progress.reach(line)
+        progress.finish()
+        return said
+
+    def test_it_starts_at_zero_and_ends_at_one_hundred(self):
+        said = self.lines_of(100, [])
+        self.assertEqual(said, ["PROGRESS 0%", "PROGRESS 100%"])
+
+    def test_it_prints_steps_of_five_percent_once_and_never_goes_back(self):
+        said = self.lines_of(100, [3, 7, 7, 12, 50, 40, 51, 99])
+        self.assertEqual(said, ["PROGRESS %d%%" % n for n in (0, 5, 10, 50, 95, 100)])
+
+    def test_a_long_file_prints_at_most_twenty_one_lines(self):
+        said = self.lines_of(100000, range(1, 100001))
+        self.assertEqual(len(said), 21)
+
+    def test_a_line_past_the_end_is_the_end(self):
+        said = self.lines_of(10, [50])
+        self.assertEqual(said[-1], "PROGRESS 100%")
+
+    def test_an_empty_text_does_not_divide_by_zero(self):
+        self.assertEqual(self.lines_of(0, [1])[-1], "PROGRESS 100%")
+
+    def test_the_walker_tells_the_progress_the_line_of_each_statement(self):
+        said = []
+        progress = Progress.Progress(5, said.append)
+        parse_Python.rows_of("a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n", progress)
+        self.assertEqual(said, ["PROGRESS 0%", "PROGRESS 20%", "PROGRESS 40%", "PROGRESS 60%", "PROGRESS 80%", "PROGRESS 100%"][1:])
+
+    def test_the_walk_without_a_progress_is_silent(self):
+        self.assertTrue(parse_Python.rows_of("a = 1\n"))
+
+
+class DetectTests(unittest.TestCase):
+    """0.8.0: the quick look at how much of a text is Python."""
+
+    def percent(self, text):
+        return Detect.Detector.verdict(text).percent
+
+    def test_python_that_parses_is_one_hundred_percent_and_says_it_parses(self):
+        verdict = Detect.Detector.verdict("import os\nx = os.sep\n")
+        self.assertEqual((verdict.percent, verdict.parses), (100, True))
+
+    def test_a_text_with_an_undefined_name_still_parses(self):
+        self.assertEqual(self.percent("x = nothing_here + 1\n"), 100)
+
+    def test_broken_python_is_mostly_python(self):
+        self.assertGreaterEqual(self.percent("def f(x:\n    return 1\nprint(f(2))\n"), 80)
+
+    def test_a_fragment_with_a_loose_else_is_python(self):
+        self.assertGreaterEqual(self.percent("else:\n    x = 1\n    return x\n"), Detect.MIN_PYTHON)
+
+    def test_javascript_is_not_python(self):
+        self.assertLess(self.percent("function f(x) {\n  return x;\n}\nvar a = 1;\n"), 20)
+
+    def test_c_is_not_python(self):
+        self.assertLess(self.percent("#include <stdio.h>\nint main() {\n  return 0;\n}\n"), 20)
+
+    def test_plain_words_are_not_python(self):
+        self.assertLess(self.percent("this is a note to myself\nabout the meeting tomorrow\n"), Detect.MIN_PYTHON)
+
+    def test_an_empty_text_and_a_text_of_comments_parse_so_they_are_one_hundred(self):
+        self.assertEqual(self.percent("\n\n"), 100)  #   it parses: there is nothing wrong with it
+        self.assertEqual(self.percent("# a\n# b"), 100)
+
+    def test_it_runs_nothing(self):
+        with mock.patch("builtins.exec", side_effect=AssertionError), mock.patch("builtins.eval", side_effect=AssertionError):
+            self.percent("import this_does_not_exist\n")
+
+
+class RecoverTests(unittest.TestCase):
+    """0.8.0: the pieces of a text that Black will not take."""
+
+    def recover(self, text):
+        return Recover.recover(text, RoundTrip.black_text, parse_Python.rows_of)
+
+    def marks(self, result):
+        return [row for row in result.rows if (row.comment or "").startswith(Recover.MARK)]
+
+    def test_pieces_are_the_statements_and_a_statement_over_lines_is_one(self):
+        pieces = Recover.Pieces.of("a = 1\nb = foo(1,\n        2)\n# c\nif x:\n    y = 1\n".split("\n"))
+        self.assertEqual(pieces, [(1, 1), (2, 3), (5, 5), (6, 6)])
+
+    def test_pieces_after_a_bracket_that_never_closes_are_single_lines(self):
+        pieces = Recover.Pieces.of("a = 1\nb = (1,\nc = 2\n".split("\n"))
+        self.assertEqual(pieces[0], (1, 1))
+        self.assertEqual(pieces[1:3], [(2, 2), (3, 3)])
+
+    def test_a_good_statement_around_a_broken_one_stays_a_row(self):
+        result = self.recover("a = 1\nb = = 2\nc = 3\n")
+        self.assertEqual([r.text for r in result.rows], ["a = 1", "", "c = 3"])
+        self.assertEqual(result.rows[1].kind, "generic")
+        self.assertEqual(result.recovered, 1)
+        self.assertEqual(result.why, "")
+
+    def test_the_comment_holds_the_line_as_written_with_its_indentation(self):
+        result = self.recover("def f():\n    if x ==:\n        pass\n    return 1\n")
+        row = self.marks(result)[0]
+        self.assertEqual(row.comment, "recovered line:     if x ==:")
+
+    def test_a_broken_header_keeps_its_body_in_the_diagram(self):
+        result = self.recover("def f(x):\n    if x ==:\n        return 1\n    return 2\n")
+        self.assertEqual([r.kind for r in result.rows], ["input", "branch", "path", "set", "bend", "set", "end"])
+        self.assertEqual(result.rows[1].text, "")
+        self.assertEqual(result.rows[3].text, "return 1")
+
+    def test_a_statement_over_lines_becomes_one_blank_row_for_each_line(self):
+        result = self.recover("x = foo(a,\n        b c)\ny = 1\n")
+        marks = self.marks(result)
+        self.assertEqual([r.comment for r in marks], ["recovered line: x = foo(a,", "recovered line:         b c)"])
+        self.assertTrue(all(r.kind == "generic" and r.text == "" for r in marks))
+        self.assertEqual(result.recovered, 2)
+
+    def test_a_bracket_that_never_closes_at_the_end_is_recovered(self):
+        result = self.recover("a = 1\nprint(f(\n")
+        self.assertEqual([r.text for r in result.rows], ["a = 1", ""])
+        self.assertEqual(self.marks(result)[0].comment, "recovered line: print(f(")
+
+    def test_a_loose_else_is_recovered_and_its_body_is_kept(self):
+        result = self.recover("a = 1\nelse:\n    b = 2\n")
+        self.assertEqual([r.kind for r in result.rows], ["set", "branch", "path", "set", "bend"])
+        self.assertEqual(result.rows[3].text, "b = 2")
+
+    def test_a_header_with_no_body_is_recovered(self):
+        result = self.recover("def f():\nx = 1\n")
+        self.assertEqual(self.marks(result)[0].comment, "recovered line: def f():")
+        self.assertIn("x = 1", [r.text for r in result.rows])
+
+    def test_a_header_at_the_end_with_no_body_is_recovered(self):
+        result = self.recover("x = 1\ndef f():\n")
+        self.assertEqual(self.marks(result)[0].comment, "recovered line: def f():")
+
+    def test_a_line_that_is_indented_for_no_reason_is_recovered(self):
+        result = self.recover("a = 1\n    b = 2\nc = 3\n")
+        self.assertEqual(self.marks(result)[0].comment, "recovered line:     b = 2")
+        self.assertEqual([r.text for r in result.rows if r.text], ["a = 1", "c = 3"])
+
+    def test_nothing_is_lost_every_broken_line_is_in_a_comment(self):
+        source = "x = (1,\ny = = 2\nz = 3 3\ndef f(:\n    pass\n"
+        result = self.recover(source)
+        kept = [r.comment[len(Recover.MARK):] for r in self.marks(result)]
+        for line in ("y = = 2", "z = 3 3", "def f(:"):
+            self.assertIn(line, kept)
+
+    def test_when_the_cut_text_cannot_be_taken_the_whole_text_is_recovered_and_it_says_why(self):
+        with mock.patch.object(Recover.Cutter, "run", return_value=False):
+            result = self.recover("a = 1\n\nb = = 2\n")
+        self.assertEqual([r.comment for r in result.rows], ["recovered line: a = 1", "recovered line: b = = 2"])
+        self.assertTrue(result.why)
+        self.assertEqual(result.recovered, 2)
+
+    def test_when_black_refuses_the_cut_text_the_whole_text_is_recovered(self):
+        def refuse(text):
+            raise ValueError("no")
+
+        result = Recover.recover("a = 1\nb = = 2\n", refuse, parse_Python.rows_of)
+        self.assertIn("could not be read: no", result.why)
+        self.assertEqual(len(result.rows), 2)
+
+    def test_the_placeholder_never_reaches_a_row(self):
+        result = self.recover("a = 1\nb = = 2\nif x ==:\n    pass\n")
+        self.assertFalse(any("__recovered_" in (r.text or "") for r in result.rows))
 
 
 if __name__ == "__main__":

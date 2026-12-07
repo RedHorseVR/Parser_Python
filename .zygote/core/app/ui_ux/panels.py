@@ -6,8 +6,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 class PictureButton(QLabel):
     """A picture that acts as a button: a left click emits `clicked`. (It looks like a picture, so its tooltip says what it does.)
-    With accept_files(), files dropped on it (from Zygote's own folder view or from Explorer) are sent in `filesDropped`, and a dotted line round the
-    picture says it takes drops."""
+    With accept_files(), files dropped on it (from Zygote's own folder view or from Explorer) are sent in `filesDropped`. (Z 2.19.97: no dotted box is drawn round the picture.)"""
     clicked = Signal()
     filesDropped = Signal(list)
 
@@ -46,17 +45,6 @@ class PictureButton(QLabel):
             self.filesDropped.emit(paths)
         else:
             event.ignore()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.takes_files and self.pixmap() is not None and not self.pixmap().isNull():
-            from PySide6.QtGui import QColor, QPainter, QPen
-            from ui_ux.theme import Theme
-            painter = QPainter(self)
-            pen = QPen(QColor(Theme.colors()['frame']), 2, Qt.DotLine)
-            painter.setPen(pen)
-            painter.drawRoundedRect(1, 1, max(self.width() - self.edge - 2, 4), self.height() - 2, 10, 10)
-            painter.end()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):

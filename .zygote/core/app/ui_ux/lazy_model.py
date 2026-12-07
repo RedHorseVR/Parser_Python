@@ -379,7 +379,7 @@ class LazyModel(Tint, QAbstractItemModel):
         node = self.node(index)
         if node.is_dir and self.project_root is not None and core.can_move_into(self.project_root, node.path):
             flags |= Qt.ItemIsDropEnabled                      # a folder that green items may be dropped on
-        if index.column() == 0 and self.project_root is not None and core.can_copy(self.project_root, self.node(index).path):
+        if index.column() == 0 and self.project_root is not None and core.can_trash(self.project_root, self.node(index).path):
             flags |= Qt.ItemIsEditable                         # only what the person works on can be renamed (F2 or Rename in the menu); never the blue and system items
         return flags
 
@@ -419,7 +419,10 @@ class LazyModel(Tint, QAbstractItemModel):
             if role == HELD_ROLE:
                 return self.is_held(node.path)
             if role == Qt.ToolTipRole:
-                return node.name + ('\nLocked' if self.is_held(node.path) else '')     # the whole name only (the lock mark takes room from the name); no path: the workbench says where we are
+                held = '\nLocked' if self.is_held(node.path) else ''
+                if not node.is_dir and core.is_handoff_name(node.name):
+                    return core.handoff_tooltip(node.path) + held          # Z 2.19.126.40: a handoff shows its title and its envelope (pin 1625)
+                return node.name + held     # the whole name only (the lock mark takes room from the name); no path: the workbench says where we are
             if role == Qt.DecorationRole:
                 if node.icon is None:
                     node.icon = self.file_icon(node.path)

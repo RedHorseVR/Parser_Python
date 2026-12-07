@@ -1,0 +1,12 @@
+Name=Ocean
+Background=#0b2a3c
+Line=#4fc3f7
+Text=#e1f5fe
+Comment=#ffb74d
+Highlight=#80deea
+Highlight text=#00212b
+Errors=#ff0000
+Program counter=#ffff00
+Simulation error=#00ff00
+Trace=#ffffff
+Breakpoint=#0000ff

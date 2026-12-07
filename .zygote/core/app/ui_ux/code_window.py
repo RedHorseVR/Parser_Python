@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QObject, QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPolygonF, QTextFormat
-from PySide6.QtWidgets import QLabel, QListWidget, QPlainTextEdit, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPolygonF, QTextCursor, QTextFormat
+from PySide6.QtWidgets import QLabel, QListWidget, QMenu, QPlainTextEdit, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget
 
 from functional import core
 from ui_ux import highlighter
@@ -171,6 +171,66 @@ class CodeView(QPlainTextEdit):
         self.gutter.update()
 
 
+class ChangedFilesView(CodeView):
+    """The list behind the Send ZIP bubble (Z 2.19.90): every file the chat is behind in, one per line, with its path and what happened to it (changed, new or deleted). A single click
+    selects the line; the right click on a line is a menu: Open file, Open folder (both grayed for a deleted file: there is nothing to open). A double click opens nothing (Z 2.19.91).
+    It has no file of its own on disk."""
+    fileWanted = Signal(str)                                         # Open file: the file's full path
+    folderWanted = Signal(str)                                       # Open folder: the file's folder
+    HEADER = 2                                                       # lines above the first file
+
+    def __init__(self, project, rows, parent=None):
+        self.project = str(project)
+        self.rows = list(rows)
+        super().__init__(Path(project) / 'Changed files', self.words(self.rows), [], parent)
+        self.setContextMenuPolicy(Qt.NoContextMenu)                  # the menu is made by mousePressEvent, for the line under the mouse
+
+    @staticmethod
+    def words(rows):
+        lines = [f'{len([one for one in rows if one[1] != "cluster"])} file(s) differ from what your chatbot holds. Right-click a line: Open file or Open folder.', '']
+        lines.extend(f'{"" if state == "cluster" else state:<8} {name}' for name, state in rows)               # Z 2.19.126.17: the release cluster is one line with no state
+        return '\n'.join(lines)
+
+    def set_rows(self, rows):
+        self.rows = list(rows)
+        self.setPlainText(self.words(self.rows))
+
+    def row_at(self, event):
+        """(name, state) of the line under the mouse, or None (the header or past the end)."""
+        number = self.cursorForPosition(event.position().toPoint()).blockNumber() - self.HEADER
+        return self.rows[number] if 0 <= number < len(self.rows) else None
+
+    def menu_for(self, row):
+        """The menu of one line: Open file and Open folder (grayed when the file was deleted)."""
+        menu = QMenu(self)
+        here = row[1] not in ('deleted', 'cluster')                   # a deleted file and the cluster line have nothing to open
+        opener = menu.addAction('Open file')
+        opener.setEnabled(here)
+        opener.triggered.connect(lambda: self.fileWanted.emit(str(Path(self.project) / row[0])))
+        folder = menu.addAction('Open folder')
+        folder.setEnabled(here)
+        folder.triggered.connect(lambda: self.folderWanted.emit(str(Path(self.project) / Path(row[0]).parent)))
+        return menu
+
+    def select_line(self, event):
+        cursor = self.cursorForPosition(event.position().toPoint())
+        cursor.select(QTextCursor.LineUnderCursor)                   # a click selects the whole line
+        self.setTextCursor(cursor)
+
+    def mousePressEvent(self, event):
+        row = self.row_at(event)
+        if event.button() == Qt.RightButton:
+            if row is not None:
+                self.select_line(event)
+                self.menu_for(row).exec(event.globalPosition().toPoint())
+            return
+        super().mousePressEvent(event)
+        self.select_line(event)
+
+    def mouseDoubleClickEvent(self, event):
+        self.select_line(event)                                      # a double click only selects: nothing opens
+
+
 def tab_names(paths):
     """The tab label of each path: the file name; with the parent folder in front when two paths share a name; shortened in the middle when long."""
     names = [Path(path).name for path in paths]
@@ -300,6 +360,8 @@ class CodeWindow(QTabWidget):
     emptied = Signal()                                              # the last tab was closed
     fileReloaded = Signal(str)                                      # a tab's text was replaced by what the disk holds now
     pathsDropped = Signal(list)                                     # files dragged here from Zygote's own folder view
+    changedFileWanted = Signal(str)                                 # Z 2.19.90: a double click in the changed-files list
+    changedFolderWanted = Signal(str)                               # a right click in it
     dropRefused = Signal(str)                                       # a drop that was not accepted, and why (the Log says it)
     NO_FILE = 'No file yet. The debugger opens a tab when it stops in a file, or drag a text file here from the folder view.'
 
@@ -392,6 +454,20 @@ class CodeWindow(QTabWidget):
         else:
             view.set_breakpoints(breakpoints)
             self.reload_view(view)                                  # a file dragged here again shows what is on disk now
+        self.setCurrentWidget(view)
+        return view
+
+    def open_changed(self, project, rows):
+        """The changed-files tab (one only; shown again with the rows as they are now)."""
+        view = next((one for one in self.views() if isinstance(one, ChangedFilesView)), None)
+        if view is None:
+            view = ChangedFilesView(project, rows)
+            view.fileWanted.connect(self.changedFileWanted)
+            view.folderWanted.connect(self.changedFolderWanted)
+            self.addTab(view, '')
+            self.label_tabs()
+        else:
+            view.set_rows(rows)
         self.setCurrentWidget(view)
         return view
 

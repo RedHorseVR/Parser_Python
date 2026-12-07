@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QWidget, QMenu, QAbstractItemView, QCheckBox, QCo
                                QColorDialog, QInputDialog, QLabel, QLineEdit, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 import crashlog
-from functional import core, icons
+from functional import core, icons, languages
 from ui_ux.theme import Theme
 from ui_ux.backdrop import BackdropPanel
 
@@ -399,120 +399,6 @@ class UrlLine(QLineEdit):
         event.acceptProposedAction()
 
 
-class ChatbotLines(QGroupBox):
-    """Chatbot settings: the chat addresses of this project, one per line, each with a tick that picks the one to use (only one can be ticked). The + adds a line. It starts empty."""
-    changed = Signal()
-
-    def __init__(self, lines, parent=None, microphone=True, email=''):
-        super().__init__('Chatbot settings', parent)
-        self.column = QVBoxLayout(self)
-        self.column.addWidget(QLabel('your chatbot'))
-        self.rows = []
-        self.row_widgets = {}                                              # tick -> its row widget
-        self.holder = QVBoxLayout()
-        self.column.addLayout(self.holder)
-        self.plus = QPushButton()
-        self.plus.setIcon(plus_icon())                                   # a drawn plus: a '+' letter came out as a tiny dot
-        self.plus.setIconSize(QSize(18, 18))
-        self.plus.setToolTip('Add a line for another chat address')
-        self.plus.setFixedWidth(44)
-        self.plus.clicked.connect(lambda: self.add_row('', False))
-        self.column.addWidget(self.plus, 0, Qt.AlignLeft)
-        self.microphone_box = QCheckBox('Use microphone')
-        self.microphone_box.setToolTip("Ticked: the chat page may use the microphone (its own voice button turns it on). Only the ticked address gets it; any other page is refused.")
-        self.microphone_box.setChecked(microphone)
-        self.microphone_box.toggled.connect(lambda _on: self.changed.emit())
-        self.column.addWidget(self.microphone_box)
-        email_row = QHBoxLayout()
-        email_row.addWidget(QLabel('Email for sign-in'))
-        self.email_edit = QLineEdit(email)
-        self.email_edit.setPlaceholderText('your address (only the address: never a password or a code)')
-        self.email_edit.setToolTip("Kept on this computer only (not in a ZIP). The Chatbot window's Copy email button puts it on the clipboard; you paste it into the page's sign-in.")
-        self.email_edit.textChanged.connect(lambda _text: self.changed.emit())
-        email_row.addWidget(self.email_edit, 1)
-        self.column.addLayout(email_row)
-        rule = QFrame()
-        rule.setFrameShape(QFrame.HLine)
-        self.column.addWidget(rule)
-        self.llm_row = QHBoxLayout()
-        self.llm_settings_button = QPushButton('LLM settings…')
-        self.llm_settings_button.setToolTip('The panel of the local language models: load, unload and choose (was AI > AI settings)')
-        self.llm_models_button = QPushButton('LLM models…')
-        self.llm_models_button.setToolTip('The models panel read from its layout file (was AI > AI panel layout)')
-        self.llm_row.addWidget(self.llm_settings_button)
-        self.llm_row.addWidget(self.llm_models_button)
-        self.llm_row.addStretch(1)
-        self.column.addLayout(self.llm_row)
-        for one in lines:
-            self.add_row(one['url'], one['on'])
-        if not self.rows:
-            self.add_row('', False)
-
-    def add_row(self, url, on):
-        row = QWidget()
-        box_row = QHBoxLayout(row)
-        box_row.setContentsMargins(0, 0, 0, 0)
-        tick = QCheckBox()
-        tick.setToolTip('Tick the chat the Chatbot button opens (only one can be ticked)')
-        tick.setChecked(on)
-        line = UrlLine(url)
-        trash = QPushButton()
-        trash.setIcon(QIcon(str(core.ui_picture('console_clear.png'))))        # the same trash can as the Console's Clear
-        trash.setIconSize(QSize(18, 18))
-        trash.setToolTip('Remove this chatbot from the project (asks first)')
-        box_row.addWidget(tick)
-        box_row.addWidget(line, 1)
-        box_row.addWidget(trash)
-        tick.toggled.connect(lambda checked, tick=tick: self.ticked(tick, checked))
-        trash.clicked.connect(lambda _checked=False, row=row: self.remove_pressed(row))
-        row.setContextMenuPolicy(Qt.CustomContextMenu)                        # a right-click on any part of the entry (not only the text) offers Remove
-        row.customContextMenuRequested.connect(lambda point, row=row: self.row_menu(row, point))
-        line.textChanged.connect(lambda _text: self.changed.emit())
-        self.holder.addWidget(row)
-        self.rows.append((tick, line))
-        self.row_widgets[tick] = row
-        self.changed.emit()
-
-    def ask_remove(self, text):
-        """\"Remove this chatbot from the project?\" True = yes. Tests replace this."""
-        return QMessageBox.question(self, 'Zygote — chatbot', f'Remove this chatbot from the project?\n\n{text}') == QMessageBox.Yes
-
-    def remove_pressed(self, row):
-        """The trash can of one entry: asked first; an empty entry goes without a question. The last entry is emptied, not removed (the list always has one line)."""
-        at = next((index for index, (tick, _line) in enumerate(self.rows) if self.row_widgets[tick] is row), None)
-        if at is None:
-            return
-        tick, line = self.rows[at]
-        if line.text().strip() and not self.ask_remove(line.text().strip()):
-            return
-        if len(self.rows) == 1:
-            line.clear()
-            tick.setChecked(False)
-        else:
-            self.rows.pop(at)
-            del self.row_widgets[tick]
-            self.holder.removeWidget(row)
-            row.deleteLater()
-        self.changed.emit()
-
-    def row_menu(self, row, point):
-        menu = QMenu(self)
-        menu.addAction('Remove this chatbot…', lambda: self.remove_pressed(row))
-        menu.exec(row.mapToGlobal(point))
-
-    def ticked(self, tick, checked):
-        if checked:
-            for other, _line in self.rows:
-                if other is not tick and other.isChecked():
-                    other.blockSignals(True)
-                    other.setChecked(False)
-                    other.blockSignals(False)
-        self.changed.emit()
-
-    def lines(self):
-        return [{'url': line.text().strip(), 'on': tick.isChecked()} for tick, line in self.rows if line.text().strip()]
-
-
 class PathLabel(QLabel):
     """A label for a long path: shortened with "…" in the middle when the window is narrow, the whole path in the tooltip."""
 
@@ -536,26 +422,22 @@ class PathLabel(QLabel):
 class ProjectSettingsDialog(QDialog):
     """Project settings. NOT modal: the main window stays usable, so a file can be dragged from Zygote's own icon view onto the entry line.
     Top row (fixed, never scrolls): the project path at the left (shortened in the middle when narrow, the whole path in the tooltip), Cancel and Save at the right.
-    Below it everything scrolls: General (name, theme, color), Chatbot settings, Run settings, Assets and, last, License. Debug / Runtime radio buttons choose which saved set
+    Below it everything scrolls: General (name, theme, color), Run settings, Assets (the License block moved to Settings > Developer settings, Z 2.19.101). Debug / Runtime radio buttons choose which saved set
     (runner, entry point, command line arguments) is shown and edited; each mode keeps its own. Below: the composed command.
     Save: `saved` signal (the window writes the values, the panel stays open). Cancel: closes, nothing more written (the Debug / Runtime choice is saved the moment it is made,
     like the Debug menu's check box; the console choice moved to Debug > External console output). The panel is never reused after it closes: the window makes a new one each time."""
     saved = Signal()
     mode_changed = Signal(str)                                                 # the Debug / Runtime radio buttons were pressed: the window saves the mode at once
-    llm_settings_requested = Signal()                                          # the LLM settings button (the window opens the AI panel)
-    llm_models_requested = Signal()                                            # the LLM models button (the window opens the panel read from its layout file)
     look_requested = Signal()                                                  # the Color button: the window opens the preferences panel (theme and colors)
+    language_editor_requested = Signal(str, str)                               # Z 2.19.126.24: the Language… button beside the runner list: the language shown and the block of the runners of this system
     theme_toggled = Signal(bool)                                               # Z 2.19.89: the Theme box (True = light): the window shows it and saves it at once, like the preferences panel's OK
-    RUNNERS = ('', 'python', 'pythonw', 'ipython -i', 'py')
-
-    def __init__(self, folder, name, runs, mode, parent=None, icon='', light=False):
+    def __init__(self, folder, name, runs, mode, parent=None, icon='', light=False, file_icon=''):
         super().__init__(parent)
         self.setWindowTitle('Zygote — project settings')
         self.setModal(False)
         self.folder = Path(folder)
         self.setMinimumWidth(600)
         self.resize(640, 700)
-        self.license_text = ''                                                   # what the last Save said about the license ('' when it was not touched)
         self.drafts = {mode: dict(runs[mode]) for mode in core.RUN_MODES}      # what is typed, per mode, until Save
         self.mode = core.check_mode(mode)                                        # shown first, and the one Run uses until another is chosen
         layout = QVBoxLayout(self)
@@ -577,9 +459,11 @@ class ProjectSettingsDialog(QDialog):
         buttons_row.setContentsMargins(0, 0, 0, 0)
         self.cancel_button = QPushButton('Cancel')
         self.save_button = QPushButton('Save')
-        for button in (self.cancel_button, self.save_button):
+        self.save_close_button = QPushButton('Save and Close')                  # Z 2.19.126.24: saves, then closes the panel (Save keeps it open, so run settings can be tried one after the other)
+        for button in (self.cancel_button, self.save_button, self.save_close_button):
             buttons_row.addWidget(button)
         self.save_button.clicked.connect(self.check_and_save)
+        self.save_close_button.clicked.connect(self.save_and_close)
         self.cancel_button.clicked.connect(self.reject)
         top.addWidget(self.buttons, 0, Qt.AlignTop)
         layout.addLayout(top)
@@ -596,6 +480,18 @@ class ProjectSettingsDialog(QDialog):
         layout.addWidget(scroll, 1)
         general = QGroupBox('General')                                                 # Z 2.19.89: first in the panel: the name, the theme and the colors, each on a line of its own
         general_form = QFormLayout(general)
+        self.language_box = QComboBox()                                                # Z 2.19.126.23: first in the panel: the language decides the runner list (names of the .lang files in .zygote\\languages)
+        self.language_box.addItem('(none)', '')
+        for one in languages.names(self.folder):
+            self.language_box.addItem(one, one)
+        self.language_box.setCurrentIndex(max(0, self.language_box.findData(languages.language(self.folder))))
+        self.language_box.setToolTip('The language of this project. It fills the runner list below from the language file in .zygote\\languages.')
+        self.language_edit_button = QPushButton('Language settings')             # Z 2.19.126.25: beside the language drop list (was on the runner row): opens the language editor on the language shown, at the runners of this system
+        self.language_edit_button.setToolTip('Open the language editor: add or change the runners and other blocks of this language.')
+        language_row = QHBoxLayout()
+        language_row.addWidget(self.language_box, 1)
+        language_row.addWidget(self.language_edit_button)
+        general_form.addRow('Language:', language_row)
         self.name_edit = QLineEdit(name)
         general_form.addRow('Name:', self.name_edit)
         self.light_box = QCheckBox('Light theme (dark is the default)')
@@ -607,12 +503,23 @@ class ProjectSettingsDialog(QDialog):
         self.look_button.clicked.connect(self.look_requested.emit)
         general_form.addRow('Color:', self.look_button)
         body.addWidget(general)
-        self.chatbot_lines = ChatbotLines(core.chatbots(self.folder), microphone=core.chatbot_microphone(self.folder), email=core.chatbot_email(self.folder))             # Chatbot settings: first in the panel, per person (this computer), empty until a line is added
-        body.addWidget(self.chatbot_lines)
-        self.chatbot_lines.llm_settings_button.clicked.connect(self.llm_settings_requested.emit)
-        self.chatbot_lines.llm_models_button.clicked.connect(self.llm_models_requested.emit)
         group = QGroupBox('Run settings')
         column = QVBoxLayout(group)
+        top_form = QFormLayout()                                                    # Z 2.19.126.23: ONE entry point for Debug and Runtime, at the top
+        self.entry_line = EntryLine(folder=self.folder)
+        used = core.default_entry(self.folder)                                 # grey: what Run really starts while this is empty
+        if used:
+            self.entry_line.setPlaceholderText(f'{used}   (Run starts this while the box is empty; type or drop your own file to replace it)')
+        entry_row = QHBoxLayout()
+        entry_row.addWidget(self.entry_line, 1)
+        self.entry_browse_button = QPushButton('Browse…')
+        self.entry_browse_button.setToolTip('Pick the file that starts the project. It opens in the project\'s app folder (the workbench root when app has no files).')
+        entry_row.addWidget(self.entry_browse_button)
+        self.entry_list_button = QPushButton('Recent ▾')
+        self.entry_list_button.setToolTip('The likely startup files found in the project, then the entry points used before.')
+        entry_row.addWidget(self.entry_list_button)
+        top_form.addRow('Entry point:', entry_row)
+        column.addLayout(top_form)
         modes = QHBoxLayout()
         self.debug_radio = QRadioButton('Debug')
         self.runtime_radio = QRadioButton('Runtime')
@@ -624,24 +531,42 @@ class ProjectSettingsDialog(QDialog):
         form = QFormLayout()
         self.runner_box = QComboBox()
         self.runner_box.setEditable(True)
-        self.runner_box.addItems(self.RUNNERS)
-        self.runner_box.setToolTip('The program that runs the entry point. Empty: Windows opens the file with its own program.')
-        form.addRow('Runner:', self.runner_box)
-        self.entry_line = EntryLine(folder=self.folder)
-        used = core.default_entry(self.folder)                                 # grey: what Run really starts while this is empty
-        if used:
-            self.entry_line.setPlaceholderText(f'{used}   (Run starts this while the box is empty; type or drop your own file to replace it)')
-        form.addRow('Entry point:', self.entry_line)
+        self.runner_box.setToolTip('The program that runs the entry point. Its choices come from the language file. Empty: Windows opens the file with its own program.')
+        runner_row = QHBoxLayout()
+        runner_row.addWidget(self.runner_box, 1)
+        form.addRow('Runner:', runner_row)
+        self.runner_note = QLabel('')
+        self.runner_note.setWordWrap(True)
+        form.addRow('', self.runner_note)
         self.args_edit = ArgsLine(self.folder)
-        form.addRow('Command line arguments:', self.args_edit)
+        args_row = QHBoxLayout()
+        args_row.addWidget(self.args_edit, 1)
+        self.args_list_button = QPushButton('Recent ▾')
+        self.args_list_button.setToolTip('The command line arguments used before in this mode (the last few; they stay on this computer).')
+        args_row.addWidget(self.args_list_button)
+        form.addRow('Command line arguments:', args_row)
         column.addLayout(form)
         self.command_label = QLabel('')
         self.command_label.setWordWrap(True)
         self.command_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         column.addWidget(self.command_label)
+        output_form = QFormLayout()                                                 # Z 2.19.126.23: the OUTPUT FILE RUNNER, at the very bottom of Run settings: a command line, an absolute path allowed
+        self.output_line = EntryLine(folder=None)
+        self.output_line.setPlaceholderText('Output file runner: the command that opens the file the program writes (type, drop or browse; an absolute path is fine)')
+        output_row = QHBoxLayout()
+        output_row.addWidget(self.output_line, 1)
+        self.output_browse_button = QPushButton('Browse…')
+        output_row.addWidget(self.output_browse_button)
+        output_form.addRow('Output file runner:', output_row)
+        self.output_open_box = QCheckBox('Open the output file by OS association')
+        self.output_open_box.setToolTip('Off by default. On: Zygote adds the program\'s open flag to the command it runs, so the program opens its output with the program the system has for that file type.')
+        output_form.addRow('', self.output_open_box)
+        column.addLayout(output_form)
         body.addWidget(group)
         assets = QGroupBox('Assets')
-        assets_row = QHBoxLayout(assets)
+        assets_rows = QVBoxLayout(assets)
+        assets_row = QHBoxLayout()
+        assets_rows.addLayout(assets_row)
         self.icon_preview = QLabel()
         self.icon_preview.setFixedSize(48, 48)
         assets_row.addWidget(self.icon_preview)
@@ -653,28 +578,50 @@ class ProjectSettingsDialog(QDialog):
         self.browse_button = QPushButton('Browse…')
         self.browse_button.clicked.connect(self.browse_icon)
         assets_row.addWidget(self.browse_button)
+        file_row = QHBoxLayout()                                                  # Z 2.19.126.12: the icon of the files the program opens (deployed as file.ico); a .ico only
+        self.file_icon_preview = QLabel()                                         # Z 2.19.126.14: shown like the program icon
+        self.file_icon_preview.setFixedSize(48, 48)
+        file_row.addWidget(self.file_icon_preview)
+        file_row.addWidget(QLabel('File icon:'))
+        self.file_icon_line = QLineEdit(file_icon or '')
+        self.file_icon_line.setPlaceholderText('none   (a .ico: the icon of the files this program opens; Deploy carries it as file.ico)')
+        file_row.addWidget(self.file_icon_line, 1)
+        self.file_browse_button = QPushButton('Browse…')
+        self.file_browse_button.clicked.connect(self.browse_file_icon)
+        file_row.addWidget(self.file_browse_button)
+        assets_rows.addLayout(file_row)
         body.addWidget(assets)
-        self.license_section = LicenseSection(self.folder)                         # last: the project's license (was its own dialog)
-        self.license_section.changed.connect(self.update_save_button)
-        body.addWidget(self.license_section)
-        body.addStretch(1)
+        body.addStretch(1)                                                        # Z 2.19.101: the license block moved to Settings > Developer settings
         self.icon_changes = 0                                                     # counts icon files written, so Save turns on when the same name is replaced
         self.icon_current = None                                                  # the icon file the line showed last: a typed new name renames it
         self.show_icon()
+        shared = runs[self.mode]['entry'] or runs[core.other_mode(self.mode)]['entry']      # one entry point: the one of the shown mode, else the other mode's
+        self.entry_line.setText(shared)
+        output = core.output_settings(self.folder)
+        self.output_line.setText(output['runner'])
+        self.output_open_box.setChecked(output['open_by_association'])
+        self.fill_runners()
         self.show_mode(self.mode)
         self.saved_snapshot = self.snapshot()
         self.save_button.setEnabled(False)                                      # on only while name, rename, runner, entry point or arguments differ from what is saved
         self.debug_radio.toggled.connect(self.radio_changed)
-        self.chatbot_lines.changed.connect(self.update_save_button)
         self.runner_box.currentTextChanged.connect(self.update_command)
+        self.language_box.currentIndexChanged.connect(self.language_changed)
+        self.language_edit_button.clicked.connect(self.request_language_editor)
+        self.entry_browse_button.clicked.connect(self.browse_entry)
+        self.entry_list_button.clicked.connect(self.show_entry_list)
+        self.args_list_button.clicked.connect(self.show_args_list)
+        self.output_browse_button.clicked.connect(self.browse_output)
         self.entry_line.textChanged.connect(self.update_command)
         self.entry_line.editingFinished.connect(self.suggest_runner)
         self.entry_line.dropped.connect(self.suggest_runner)
         self.args_edit.textChanged.connect(self.update_command)
         for widget in (self.runner_box.currentTextChanged, self.entry_line.textChanged, self.args_edit.textChanged, self.name_edit.textChanged,
-                       self.icon_line.textChanged):
+                       self.icon_line.textChanged, self.file_icon_line.textChanged, self.language_box.currentIndexChanged, self.output_line.textChanged, self.output_open_box.toggled):
             widget.connect(self.update_save_button)
         self.icon_line.textChanged.connect(self.show_icon)
+        self.file_icon_line.textChanged.connect(self.show_file_icon)
+        self.show_file_icon()
         self.icon_line.dropped.connect(self.take_icon_file)
         self.icon_line.pasted.connect(self.take_icon_picture)
 
@@ -682,14 +629,13 @@ class ProjectSettingsDialog(QDialog):
         """Put the saved/typed set of one mode into the fields, and tick its radio button."""
         self.mode = mode
         draft = self.drafts[mode]
-        for widget in (self.debug_radio, self.runtime_radio, self.runner_box, self.entry_line, self.args_edit):
+        for widget in (self.debug_radio, self.runtime_radio, self.runner_box, self.args_edit):
             widget.blockSignals(True)
         self.debug_radio.setChecked(mode == 'debug')
         self.runtime_radio.setChecked(mode == 'runtime')
         self.runner_box.setCurrentText(draft['runner'])
-        self.entry_line.setText(draft['entry'])
-        self.args_edit.setText(draft['args'])
-        for widget in (self.debug_radio, self.runtime_radio, self.runner_box, self.entry_line, self.args_edit):
+        self.args_edit.setText(draft['args'])                                    # the entry point is ONE for both modes: it stays as it is
+        for widget in (self.debug_radio, self.runtime_radio, self.runner_box, self.args_edit):
             widget.blockSignals(False)
         self.update_command()
 
@@ -708,11 +654,100 @@ class ProjectSettingsDialog(QDialog):
             self.show_mode(mode)
 
     def suggest_runner(self):
-        """An empty runner gets the usual one for the file type (IPython for debug, python for runtime). A typed runner is never changed."""
-        if not self.runner_box.currentText().strip():
-            hint = core.runner_hint(self.entry_line.entry(), self.mode)
-            if hint:
-                self.runner_box.setCurrentText(hint)
+        """An empty runner gets the first runner of the chosen language for this system (from the language file; no language, nothing). A typed runner is never changed."""
+        if self.entry_line.entry() and not self.runner_box.currentText().strip():
+            found = languages.real_runners(self.language_box.currentData() or '', project=self.folder)
+            if found:
+                self.runner_box.setCurrentText(found[0])
+
+    def fill_runners(self):
+        """The runner drop list of the chosen language: its RUNNERS-<this system> entries, then the generic ones, a divider between. What is typed stays. A language with no runner
+        for this system says so under the box (and where to add them); no language: an empty list."""
+        language = self.language_box.currentData() or ''
+        found = languages.runners(language, project=self.folder)
+        keep = self.runner_box.currentText()
+        was = self.runner_box.blockSignals(True)
+        self.runner_box.clear()
+        for entry in found:
+            if entry == languages.SEPARATOR:
+                self.runner_box.insertSeparator(self.runner_box.count())
+            else:
+                self.runner_box.addItem(entry)
+        self.runner_box.setCurrentText(keep)
+        self.runner_box.blockSignals(was)
+        if language and not found:
+            self.runner_note.setText(f'No runners found for {language} on this system. Press Language settings to add them under [RUNNERS].')
+        else:
+            self.runner_note.setText('')
+
+    def language_changed(self):
+        self.fill_runners()
+
+    def request_language_editor(self):
+        """The Language… button: the window opens the language editor on the chosen language, at the runners block of this system."""
+        self.language_editor_requested.emit(self.language_box.currentData() or '', 'RUNNERS-' + languages.designator())
+
+    def reload_languages(self):
+        """A language file was saved in the editor: the language drop list and the runner list show it now. What is chosen and typed stays; nothing counts as a change."""
+        keep = self.language_box.currentData() or ''
+        was = self.language_box.blockSignals(True)
+        self.language_box.clear()
+        self.language_box.addItem('(none)', '')
+        for one in languages.names(self.folder):
+            self.language_box.addItem(one, one)
+        self.language_box.setCurrentIndex(max(0, self.language_box.findData(keep)))
+        self.language_box.blockSignals(was)
+        self.fill_runners()
+
+    def start_folder(self):
+        """Where the browse windows start: the project's app folder when it holds files, else the workbench root."""
+        app = self.folder / 'app'
+        if app.is_dir() and any(one.is_file() for one in app.rglob('*') if '__pycache__' not in one.parts):
+            return app
+        return self.folder
+
+    def browse_entry(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Entry point', str(self.start_folder()))
+        if path:
+            self.entry_line.setText(self.entry_line.stored(path))
+            self.suggest_runner()
+
+    def browse_output(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Output file runner', str(self.start_folder()))
+        if path:
+            self.output_line.setText(f'"{path}"' if ' ' in path else path)
+
+    def entry_choices(self):
+        """[(text, ...)] for the entry drop list: the likely startup files found in the project, a divider, the entry points used before (never twice)."""
+        likely = core.entry_candidates(self.folder)
+        recent = [one for one in core.run_history(self.folder)['entry'] if one not in likely]
+        return likely, recent
+
+    def show_entry_list(self):
+        likely, recent = self.entry_choices()
+        menu = QMenu(self)
+        for one in likely:
+            menu.addAction(one).triggered.connect(functools.partial(self.take_entry, one))
+        if likely and recent:
+            menu.addSeparator()
+        for one in recent:
+            menu.addAction(one).triggered.connect(functools.partial(self.take_entry, one))
+        if not (likely or recent):
+            menu.addAction('Nothing to list yet').setEnabled(False)
+        menu.exec(self.entry_list_button.mapToGlobal(self.entry_list_button.rect().bottomLeft()))
+
+    def take_entry(self, text):
+        self.entry_line.setText(text)
+        self.suggest_runner()
+
+    def show_args_list(self):
+        menu = QMenu(self)
+        recent = core.run_history(self.folder)['args'][self.mode]
+        for one in recent:
+            menu.addAction(one).triggered.connect(functools.partial(self.args_edit.setText, one))
+        if not recent:
+            menu.addAction('Nothing to list yet').setEnabled(False)
+        menu.exec(self.args_list_button.mapToGlobal(self.args_list_button.rect().bottomLeft()))
 
     def update_command(self):
         self.command_label.setText('<b>Command:</b> ' + html.escape(core.command_text(
@@ -721,7 +756,8 @@ class ProjectSettingsDialog(QDialog):
     def snapshot(self):
         """What the Save button cares about: name and the runner, entry point and arguments of both modes. NOT the buttons."""
         answer = self.settings()
-        return (answer['name'], answer['rename'], answer['icon'], self.icon_changes, tuple((one['url'], one['on']) for one in answer['chatbots']), answer['microphone'], answer['email'], tuple(sorted(self.license_section.record().items())), tuple((mode, tuple(answer['runs'][mode].items())) for mode in core.RUN_MODES))
+        return (answer['name'], answer['rename'], answer['icon'], answer['file_icon'], self.icon_changes, answer['language'], tuple(answer['output'].items()),
+                tuple((mode, tuple(answer['runs'][mode].items())) for mode in core.RUN_MODES))
 
     def follow_theme(self, light):
         """The theme changed somewhere else (the preferences panel): the box shows it, without asking the window to apply it again."""
@@ -734,9 +770,11 @@ class ProjectSettingsDialog(QDialog):
 
     def settings(self):
         self.keep_fields()
-        return {'name': self.name_edit.text().strip(), 'rename': False, 'mode': self.mode, 'icon': self.icon_line.text().strip(),
-                'chatbots': self.chatbot_lines.lines(), 'microphone': self.chatbot_lines.microphone_box.isChecked(), 'email': self.chatbot_lines.email_edit.text().strip(),
-                'runs': {mode: dict(self.drafts[mode]) for mode in core.RUN_MODES}}
+        entry = self.entry_line.entry()
+        return {'name': self.name_edit.text().strip(), 'rename': False, 'mode': self.mode, 'icon': self.icon_line.text().strip(), 'file_icon': self.file_icon_line.text().strip(),
+                'language': self.language_box.currentData() or '',
+                'output': {'runner': self.output_line.entry(), 'open_by_association': self.output_open_box.isChecked()},
+                'runs': {mode: dict(self.drafts[mode], entry=entry) for mode in core.RUN_MODES}}                # ONE entry point: both modes get it
 
     def check(self):
         """True when the typed values are fine; otherwise the problem is written in the panel and False is returned."""
@@ -746,10 +784,7 @@ class ProjectSettingsDialog(QDialog):
             for mode in core.RUN_MODES:
                 core.entry_relative(self.folder, answer['runs'][mode]['entry'])
             core.plan_icon(self.folder, answer['icon'], self.icon_current)
-            for one in answer['chatbots']:
-                core.clean_chatbot_url(one['url'])
-            if answer['email'] and not re.match(r'^[^\s@]+@[^\s@]+\.[^\s@]+$', answer['email']):
-                raise core.ZygoteError(f'"{answer["email"]}" is not an email address.')
+            core.check_icon(self.folder, answer['file_icon'], 'file')
         except core.ZygoteError as error:
             self.error.setText(str(error))
             return False
@@ -757,21 +792,18 @@ class ProjectSettingsDialog(QDialog):
         return True
 
     def check_and_save(self):
+        """Save: True when it was saved (the panel stays open)."""
         if not (self.check() and self.rename_icon_if_asked()):
-            return
-        try:
-            self.license_text = self.license_section.save()                      # '' when the license boxes were not changed; None when the person said No to replacing LICENSE
-        except core.ZygoteError as error:
-            self.error.setText(str(error))
-            return
-        if self.license_text is None:
-            self.license_text = ''
-            return
+            return False
         self.saved.emit()
         self.saved_snapshot = self.snapshot()
         self.save_button.setEnabled(False)
-        if self.license_text:
-            self.say_saved('Saved. ' + self.license_text)
+        return True
+
+    def save_and_close(self):
+        """Save and Close: the same save, then the panel closes (it stays open when the save did not go through, with the reason written in it)."""
+        if self.check_and_save():
+            self.close()
 
     def rename_icon_if_asked(self):
         """A name typed in the icon line (not a file) renames the current icon file to it, after asking when that name is taken.
@@ -801,6 +833,15 @@ class ProjectSettingsDialog(QDialog):
         if text and path.is_file() and path.suffix.lower() == '.ico':
             self.icon_current = core.clean_path(path)
 
+    def show_file_icon(self):
+        """The small preview beside the File icon line: the chosen .ico, or nothing."""
+        text = self.file_icon_line.text().strip()
+        path = Path(text) if text else None
+        if path is not None and not path.is_absolute():
+            path = core.clean_path(self.folder) / text
+        icon = QIcon(str(path)) if path is not None and path.is_file() else QIcon()
+        self.file_icon_preview.setPixmap(icon.pixmap(48, 48))
+
     def ask_icon_mode(self, image):
         """The preview pop-up. Returns 'pad' or 'crop' when OK is pressed, None when cancelled. Tests replace this."""
         dialog = IconPreviewDialog(image, self)
@@ -814,6 +855,25 @@ class ProjectSettingsDialog(QDialog):
             start = core.ICON_SET
         return QFileDialog.getOpenFileName(self, 'Choose the program icon', str(start),
                                            'Icons and pictures (*.ico *.png *.bmp *.jpg *.jpeg *.gif *.webp *.tif *.tiff)')[0]
+
+    def pick_file_icon_path(self):
+        """The file picker of the File icon's Browse…: .ico files, from the project's icons folder. Tests replace this."""
+        start = core.icons_dir(self.folder)
+        return QFileDialog.getOpenFileName(self, 'Choose the file icon', str(start if start.is_dir() else core.ICON_SET), 'Icons (*.ico)')[0]
+
+    def browse_file_icon(self):
+        path = self.pick_file_icon_path()
+        if path:
+            self.file_icon_line.setText(self.icon_in_project(path))
+
+    def icon_in_project(self, path):
+        """Z 2.19.126.31: the File icon line holds the project-relative path of an icon that is in the project's icons folder (copied there when Browse picked it from elsewhere; a same-name icon asks first).
+        When the answer was No, or the copy failed (said in the panel's error line), the line keeps what it held."""
+        try:
+            return core.icon_into_project(self.folder, path, self.confirm_replace) or self.file_icon_line.text()
+        except (core.ZygoteError, OSError) as error:
+            self.error.setText(str(error))
+            return self.file_icon_line.text()
 
     def browse_icon(self):
         path = self.pick_icon_path()
@@ -835,7 +895,7 @@ class ProjectSettingsDialog(QDialog):
             if icons.is_bitmap(path):
                 self.make_icon(icons.load_picture(path))
             elif Path(path).suffix.lower() == '.ico':
-                self.icon_line.setText(str(path))                 # only the link: nothing is copied, renamed or replaced here (Save copies in an icon from outside)
+                self.icon_line.setText(core.icon_into_project(self.folder, path, self.confirm_replace) or self.icon_line.text())      # Z 2.19.126.31: copied into the icons folder (asks before replacing a same-name one); the line holds the relative path
             else:
                 self.icon_line.setText(str(path))
         except (core.ZygoteError, OSError) as error:
@@ -1471,6 +1531,7 @@ class AboutSide(QWidget):
     """One half of the About box: a symbol, a bold name, a bold version, bold words that wrap inside the half, and at the bottom the copyright. Everything is a black word with no
     background of its own, floating over the picture."""
     WORDS = 'QLabel { background: transparent; color: #000000; font-weight: bold; font-size: 10.5pt; }'
+    HEIGHTS = (46, 30, 24, 84)                                      # name, version, build date, copyright: fixed, so both halves line up
 
     def __init__(self, picture, name, version, words, bottom, parent=None):
         super().__init__(parent)
@@ -1494,6 +1555,9 @@ class AboutSide(QWidget):
             label.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
             label.setStyleSheet(self.WORDS + (f' QLabel {{ font-size: {size}pt; }}' if size else ''))
             self.labels.append(label)
+        for label, high in zip(self.labels, self.HEIGHTS):          # Z 2.19.101: every line has the same height on both halves, so the symbols, names, versions, dates and copyrights sit at the same level whatever they say
+            label.setFixedHeight(high)
+        self.labels[3].setAlignment(Qt.AlignHCenter | Qt.AlignBottom)
         layout.addWidget(self.labels[0])
         layout.addWidget(self.labels[1])
         layout.addWidget(self.labels[2])
@@ -1535,15 +1599,21 @@ class AboutDialog(QDialog):
         if self.project is None:
             return AboutSide(None, '', '', '', '')
         project = self.project
-        icon = QIcon(str(core.program_icon_file(project))).pixmap(64, 64)
+        icon = self.biggest_picture(QIcon(str(core.program_icon_file(project))))      # Z 2.19.101: the icon's biggest size, so it is as big as the robot
         record = core.license_record(project)
-        notice = core.license_notice(project)
+        notice = core.license_notice(project) or core.copyright_line(core.license_defaults())      # Z 2.19.101: a project with no license record yet starts with the developer's own details
         link = ''
         if record and record['type'] and (Path(project) / record['file']).is_file():
             link = f'<br><a href="{(Path(project) / record["file"]).as_uri()}">{html.escape(record["file"])}</a>'
         since = core.track_version(project)[1]
         changed = f'Build date: {datetime.datetime.fromisoformat(since):%Y-%m-%d %H:%M}' if since else 'Build date: ?'
         return AboutSide(icon if not icon.isNull() else fallback, html.escape(core.project_name(project)), html.escape(core.read_version(project) or '?'), changed, html.escape(notice) + link)      # the project's copyright and license: the bottom of its half
+
+    @staticmethod
+    def biggest_picture(icon):
+        """The icon's biggest picture (an empty one when it has none): asking for 64 pixels of a .ico that holds smaller ones gave a small picture."""
+        sizes = icon.availableSizes()
+        return icon.pixmap(max(sizes, key=lambda size: size.width())) if sizes else QPixmap()
 
     @staticmethod
     def zygote_copyright():
@@ -1648,6 +1718,16 @@ class DeployDialog(QDialog):
         (self.exe_radio if saved.get('target') == 'exe' else self.folder_radio).setChecked(True)
         layout.addWidget(self.folder_radio)
         layout.addWidget(self.exe_radio)
+        self.setup_box = QCheckBox('Run setup in the deployment folder: empty the folder (no question), build the latest version, then start its setup')       # Z 2.19.126.26: sticky, saved with the other Deploy choices
+        self.setup_box.setChecked(bool(saved.get('run_setup', False)))
+        self.setup_box.setToolTip('Stays ticked until you untick it, restarts included. The folder itself is kept (Windows may not let it go); what is inside is removed. Only for the folder target.')
+        layout.addWidget(self.setup_box)
+        self.run_setup = self.setup_box.isChecked()
+        self.zip_box = QCheckBox(f'Also make a ZIP of the deployment folder ({deploy.zip_path(project).name}), to hand it to someone else')       # Z 2.19.126.35: sticky like the setup tick: kept per project until unticked
+        self.zip_box.setChecked(bool(saved.get('zip', False)))
+        self.zip_box.setToolTip(f'A convenience for a hand-off: the folder is zipped beside itself in {deploy.zip_path(project).parent}. Only for the folder target. Stays ticked until you untick it, restarts included.')
+        layout.addWidget(self.zip_box)
+        self.make_zip = self.zip_box.isChecked()
         self.requirements_box = None
         offer = deploy.requirements_offer(project)
         if offer:
@@ -1712,6 +1792,8 @@ class DeployDialog(QDialog):
         return label
 
     def accept(self):
+        self.run_setup = self.setup_box.isChecked()
+        self.make_zip = self.zip_box.isChecked()
         self.requirements = self.requirements_rel if self.requirements_box is not None and self.requirements_box.isChecked() else ''
         self.window = self.window_box.isChecked()
         self.target = 'exe' if self.exe_radio.isChecked() else 'folder'
@@ -1896,9 +1978,17 @@ class LicenseSection(QGroupBox):
         self.fields.button.clicked.connect(self.button_pressed)
         self.fields.changed.connect(self.changed.emit)
         layout.addWidget(self.fields)
+        self.live = QLabel('')                                           # Z 2.19.101: the copyright line the record will write, as you type or tick (the notice is seen before Save)
+        self.live.setStyleSheet('font-weight: bold;')
+        layout.addWidget(self.live)
+        self.fields.changed.connect(self.show_live)
+        self.show_live()
         self.error = QLabel('')
         self.error.setObjectName('error')
         layout.addWidget(self.error)
+
+    def show_live(self):
+        self.live.setText(core.copyright_line(self.fields.record()) or 'No copyright line: tick Developer or Organization.')
 
     def record(self):
         return self.fields.record()
@@ -2142,7 +2232,7 @@ class LayoutDialog(QDialog):
 
     def __init__(self, items, parent=None, headline=('', ''), restart=None):
         super().__init__(parent)
-        self.setWindowTitle("Zygote \u2014 the standard layout")
+        self.setWindowTitle("Zygote IDE standard layout")
         self.items = {one['key']: one for one in items}
         self.add, self.remove, self.cancelled = [], [], True
         layout = QVBoxLayout(self)

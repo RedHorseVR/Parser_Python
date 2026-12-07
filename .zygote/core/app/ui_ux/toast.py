@@ -5,8 +5,8 @@ import html
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QLabel
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtWidgets import QApplication, QLabel
 
 
 class Toast(QLabel):
@@ -82,4 +82,28 @@ class Toast(QLabel):
             return
         self.closed = True
         self.hide()
+        self.deleteLater()
+
+
+class ClickCloser(QObject):
+    """Z 2.19.123.3: a toast that stays until the person's NEXT click or key press anywhere in the program (no timer: the person decides how long to read). It removes itself when it fires."""
+
+    def __init__(self, close):
+        super().__init__(QApplication.instance())
+        self.close = close
+        self.done = False
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if not self.done and event.type() in (QEvent.MouseButtonPress, QEvent.KeyPress):
+            self.release()
+            self.close()
+        return False
+
+    def release(self):
+        """Stop listening (the toast went by another way, or the click came)."""
+        if self.done:
+            return
+        self.done = True
+        QApplication.instance().removeEventFilter(self)
         self.deleteLater()

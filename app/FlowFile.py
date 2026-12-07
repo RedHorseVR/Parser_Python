@@ -11,9 +11,12 @@ Row = collections.namedtuple(
     "Row", "kind text comment"
 )  #   comment is None when the code line has none
 
-NOTE = "note"  #   not a row: a line that starts with ; and is written as it is (the begin var and end var marks). The file reader skips it, so nothing downstream sees it.
+NOTE = "note"  #   not a row: a line that starts with ; and is written as it is (the begin and end marks of a var box and of an inline box). The file reader skips it, so nothing downstream sees it.
 BEGIN_VAR = ";@beginvar"
 END_VAR = ";@endvar"
+BEGIN_INLINE = ";@begininline"
+END_INLINE = ";@endinline"
+MARKS = (BEGIN_VAR, END_VAR, BEGIN_INLINE, END_INLINE)
 KINDS = (
     "set",
     "generic",
@@ -69,7 +72,7 @@ def parse_line(line, number):
 
 
 def read_rows(path, notes=False):
-    """The rows of the file, down to the footer (the first line that starts with ;INSECTA). With `notes`, the begin and end marks of a box are rows too (kind note): the export needs them."""
+    """The rows of the file, down to the footer (the first line that starts with ;INSECTA). With `notes`, the begin and end marks of a box (var or inline) are rows too (kind note): the export needs them."""
     rows = []
     with open(path, "r", encoding="utf-8", newline=None) as handle:
         for number, line in enumerate(handle, 1):
@@ -78,7 +81,7 @@ def read_rows(path, notes=False):
             row = parse_line(line, number)
             if row is not None:
                 rows.append(row)
-            elif notes and line.strip() in (BEGIN_VAR, END_VAR):
+            elif notes and line.strip() in MARKS:
                 rows.append(Row(NOTE, line.strip(), None))
     return rows
 

@@ -1,0 +1,12 @@
+Name=Dark
+Background=#1e1e1e
+Line=#7fb3ff
+Text=#e6e6e6
+Comment=#f48fb1
+Highlight=#ffd166
+Highlight text=#000000
+Errors=#ff0000
+Program counter=#ffff00
+Simulation error=#00ff00
+Trace=#ffffff
+Breakpoint=#0000ff

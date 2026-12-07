@@ -1,0 +1,12 @@
+Name=Sky
+Background=#e8f4fd
+Line=#1565c0
+Text=#0d2b45
+Comment=#c2185b
+Highlight=#ffe082
+Highlight text=#1a1a1a
+Errors=#ff0000
+Program counter=#ffff00
+Simulation error=#00ff00
+Trace=#ffffff
+Breakpoint=#0000ff

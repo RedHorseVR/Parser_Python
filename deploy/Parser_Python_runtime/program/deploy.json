@@ -1,0 +1,29 @@
+{
+  "name": "Parser_Python",
+  "version": "PARSER_PYTHON_0.9.0",
+  "entry": "app/parse_Python.py",
+  "args": [],
+  "requirements": "",
+  "window": true,
+  "notice": "\u00a9 2026 Luis R. Lopez, RedHorseVR. License: see LICENSE.",
+  "license_type": "Custom",
+  "license_file": "LICENSE",
+  "license": {
+    "developer": "Luis R. Lopez",
+    "developer_copyright": true,
+    "organization": "RedHorseVR",
+    "organization_copyright": true,
+    "year": "2026",
+    "type": "Custom",
+    "file": "LICENSE"
+  },
+  "built_with": {
+    "zygote": "Z_2.19.126.46"
+  },
+  "gate": true,
+  "command": "parser_python",
+  "icon": "program.ico",
+  "file_icon": "",
+  "file_extension": "",
+  "open_with": []
+}

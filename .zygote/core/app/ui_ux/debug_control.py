@@ -48,6 +48,8 @@ class DebugControl:
             self.code.breakpointToggled.connect(lambda path, line: self.window.guarded(lambda: self.toggle(path, line)))
             self.code.pathsDropped.connect(lambda paths: self.window.guarded(lambda: self.open_dropped(paths)))
             self.code.dropRefused.connect(self.window.say)
+            self.code.changedFileWanted.connect(lambda path: self.window.guarded(lambda: self.open_source(path)))
+            self.code.changedFolderWanted.connect(lambda folder: self.window.guarded(lambda: core.open_folder(folder)))
             self.code.emptied.connect(self.hide_code)               # the last tab closed: the Console has the whole panel again
             self.code.tabBar().tear_wanted.connect(self.begin_tear)
             self.code.tabBar().tear_moved.connect(self.move_tear)
@@ -55,6 +57,12 @@ class DebugControl:
             self.window.console_split.addWidget(self.code)
             self.code.hide()
         return self.code
+
+    def show_changed(self, project, rows):
+        """Send ZIP's right click: the list of every file the chat is behind in, in the code window."""
+        self.show_window()
+        self.code_window().open_changed(project, rows)
+        self.tear_off(self.window.mapToGlobal(self.window.rect().center()))              # Z 2.19.126.7: the list floats (a window of its own); minimize docks it into the Console as a tab
 
     def hide_code(self):
         self.dock_back()

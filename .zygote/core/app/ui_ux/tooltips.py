@@ -10,6 +10,8 @@ import re
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QApplication, QLabel, QMenu, QToolTip, QWidget, QWidgetAction
 
+from ui_ux.callout import CalloutBubble
+
 
 class TipFilter(QObject):
     WIDTH = 420                                             # wrapped tips are about this wide (pixels), never wider than the screen
@@ -35,6 +37,9 @@ class TipFilter(QObject):
     def eventFilter(self, watched, event):
         if event.type() != QEvent.ToolTip or not isinstance(watched, QWidget):
             return False
+        if CalloutBubble.is_up():                            # Z 2.19.111: while a bubble is up NO tip is shown, whatever the widget (the one base rule)
+            QToolTip.hideText()
+            return True
         text = watched.toolTip()
         if isinstance(watched, QMenu):                       # Z 2.19.51: a menu item's tip comes through the same path (the menu shows it only when it was told to: setToolTipsVisible)
             entry = watched.actionAt(event.pos())

@@ -4,17 +4,16 @@
   "name": "Parser_Python",
   "run": {
     "debug": {
-      "runner": "",
-      "entry": "",
-      "args": ""
+      "runner": "ipython -i",
+      "entry": "app/parse_Python.py",
+      "args": "C:\\Users\\luisr\\Desktop\\_ChargerBase2.scad"
     },
     "runtime": {
       "runner": "python",
       "entry": "app/parse_Python.py",
-      "args": "test_files/test.py"
+      "args": "test_files/test.py --combine set"
     }
   },
-  "icon": "app_tree/assets/icons/Gear-Up.ico",
   "license": {
     "developer": "Luis R. Lopez",
     "developer_copyright": true,
@@ -23,5 +22,27 @@
     "year": "2026",
     "type": "Custom",
     "file": "LICENSE"
+  },
+  "deploy": {
+    "requirements": "",
+    "window": true,
+    "args": "",
+    "include": [
+      "app",
+      ".zygote/VERSION.txt",
+      "app_tree/dependencies.json"
+    ],
+    "exclude": [
+      "test_files"
+    ],
+    "built_version": "PARSER_PYTHON_0.9.0",
+    "target": "folder",
+    "run_setup": false
+  },
+  "language": "HTML",
+  "icon": "app_tree/assets/icons/Gear-Up.ico",
+  "output": {
+    "runner": "C:/Users/luisr/Desktop/VFlow/deploy/VFlow.lnk",
+    "open_by_association": true
   }
 }

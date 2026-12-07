@@ -35,6 +35,34 @@ class Theme:
         colors = cls.MODES[cls.mode]
         return dict(colors, window=cls.outer) if cls.outer else colors
 
+    READABLE_CONTRAST = 4.5                     # Z 2.19.126.29: the least contrast a name may have against the window's own base (the same bar the tab colors were chosen by)
+
+    @staticmethod
+    def luminance(color):
+        """The relative luminance of a color (0 black, 1 white)."""
+        parts = []
+        for value in (color.redF(), color.greenF(), color.blueF()):
+            parts.append(value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+    @classmethod
+    def contrast(cls, first, second):
+        high, low = sorted((cls.luminance(first), cls.luminance(second)), reverse=True)
+        return (high + 0.05) / (low + 0.05)
+
+    @classmethod
+    def readable_on_base(cls, text):
+        """Z 2.19.126.29: a color used as the TEXT of a name (a chat's folder in the workbench), moved lighter on a dark base, darker on a light one, in its own hue, until it can be read. The chat keeps its own color everywhere else."""
+        base = QColor(cls.colors()['base'])
+        color = QColor(text)
+        step = 0.03 if cls.luminance(base) < 0.5 else -0.03
+        for _ in range(40):
+            if cls.contrast(color, base) >= cls.READABLE_CONTRAST:
+                break
+            hue, saturation, lightness, alpha = color.getHslF()
+            color.setHslF(max(hue, 0.0), saturation, min(1.0, max(0.0, lightness + step)), alpha)
+        return color.name()
+
     @classmethod
     def text_defaults(cls):
         """The colors the words have while the person chose none: what the Color panel shows first for each."""
@@ -79,18 +107,29 @@ QPushButton:disabled {{ color: {c['disabled']}; }}
 QPushButton#toolbutton, QPushButton#toolbutton:pressed {{ padding: 0 12px; min-height: 0; }}
 QWidget#chatsetup {{ background: #000000; }}
 QWidget#chatsetup QLabel {{ color: #e0e0e0; }}
-QWidget#chatbar {{ background: #d0d0d0; }}
+QWidget#chatbar {{ background: {core.CHATBAR_GREY}; }}
+QWidget#logbar {{ background: {core.log_bar_fill()}; }}
+QWidget#chatbar QPushButton, QWidget#logbar QPushButton {{ padding: 5px {core.BAR_BUTTON_MARGIN}px; }}
+QWidget#chatbar QPushButton#toolbutton, QWidget#chatbar QPushButton#toolbutton:pressed, QWidget#logbar QPushButton#toolbutton, QWidget#logbar QPushButton#toolbutton:pressed {{ padding: 0 12px; min-height: 0; }}
 QPushButton[behind="true"], QPushButton[ready="true"] {{ background: #f2d000; color: #000000; font-weight: bold; }}
+QPushButton[stage="red"] {{ background: #d62828; color: #ffffff; font-weight: bold; }}
+QPushButton[stage="green"] {{ background: #1f8f3a; color: #ffffff; font-weight: bold; }}
+QPushButton[stage="core"] {{ background: {core.CORE_BLUE}; color: #ffffff; font-weight: bold; }}
+QPushButton[held="true"] {{ background: #8c8c8c; color: #000000; font-weight: bold; }}
 QPushButton[voice="bright"] {{ background: #ff2a2a; border: 2px solid #ff9a9a; }}
 QPushButton[voice="dim"] {{ background: #9c0000; border: 2px solid #5c0000; }}
 QWidget#chatbar QCheckBox {{ color: #000000; font-weight: bold; }}
 QWidget#chatbar QCheckBox::indicator {{ width: 18px; height: 18px; border: 2px solid #000000; background: #ffffff; }}
 QWidget#chatbar QCheckBox::indicator:checked {{ image: url({tick_check}); }}
+QWidget#chatbar QCheckBox:disabled {{ color: #7a7a7a; }}
+QWidget#chatbar QCheckBox::indicator:disabled {{ background: #d4d4d4; border: 2px solid #8a8a8a; }}
 QPushButton#picturebutton {{ background: transparent; border: none; padding: 0; min-height: 0; }}
 QPushButton#picturebutton:hover {{ background: {c['hover']}; }}
 QCheckBox {{ color: {c['text']}; }}
 QCheckBox::indicator {{ width: 13px; height: 13px; border: 1px solid {c['text']}; border-radius: 2px; background: {c['base']}; }}
 QCheckBox::indicator:checked {{ image: url({check}); }}
+QCheckBox:disabled {{ color: {c['disabled']}; }}
+QCheckBox::indicator:disabled {{ background: {c['window']}; border: 1px dashed {c['disabled']}; }}
 QListWidget#tickbox::indicator {{ width: 16px; height: 16px; border: 1px solid #4a4a4a; border-radius: 2px; background: #f4f4f4; }}
 QListWidget#tickbox::indicator:checked, QListWidget#tickbox::indicator:checked:disabled {{ image: url({tick_check}); }}
 QListWidget#tickbox::indicator:indeterminate, QListWidget#tickbox::indicator:indeterminate:disabled {{ image: url({tick_dash}); }}
@@ -101,6 +140,7 @@ QWidget#restartnote {{ background: #ffd54a; border-radius: 4px; }}
 QLabel#restarttext {{ color: #5a0000; font-weight: bold; background: transparent; }}
 QLabel {{ color: {c['text']}; }}
 QLabel#headertext {{ color: {cls.text_color('menu_text')}; }}
+QCheckBox#headertext {{ color: {cls.text_color('menu_text')}; }}
 QMenuBar {{ color: {cls.text_color('menu_text')}; background: {c['window']}; }}
 QMenuBar::item:selected {{ background: {c['highlight']}; }}
 QToolButton#zygotemenu {{ color: {cls.text_color('title_text')}; font-weight: bold; border: none; padding: 3px 10px; }}

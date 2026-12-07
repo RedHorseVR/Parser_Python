@@ -20,6 +20,8 @@ import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from functional.changed_files import ChangedFiles
+
 # Z 2.0: a project is its own code (app\), its made ZIPs (zip\), START_HERE.md, and a hidden .zygote\ folder that holds
 # everything else Zygote keeps for it. .zygote is to Zygote what .git is to Git: the structure is fixed, the content is the project's.
 DOT = '.zygote'
@@ -42,9 +44,9 @@ def zrel(*parts):
     return zpath('', *parts).as_posix().lstrip('/')
 # These paths (relative to the project, with forward slashes) belong to the machine, not to a build. A build ZIP never writes
 # into them and a project ZIP leaves them out (the user and credentials folders only on request).
-SACRED = ('.git', 'zip', 'downloads', '.zygote/user', '.zygote/credentials', '.zygote/logs', '.zygote/env', '.zygote/models')
+SACRED = ('.git', 'zip', 'downloads', '.zygote/zip', '.zygote/core_zips', '.zygote/user', '.zygote/credentials', '.zygote/logs', '.zygote/env', '.zygote/models', 'app_tree/env')
 PRIVATE = ('.zygote/user', '.zygote/credentials')       # the ones a person may deliberately carry to another machine
-NEVER_ZIPPED = ('.git', 'zip', 'downloads', 'deploy', '.zygote/logs', '.zygote/env', '.zygote/models', '.zygote/user/chatbot', '.zygote/user/core_undo', 'app_tree/tools/c/build')     # (the chatbot window's sign-in never travels, whatever is ticked)    # (__pycache__ is left out wherever it is)
+NEVER_ZIPPED = ('.git', '.pytest_cache', 'zip', 'downloads', '.zygote/zip', '.zygote/core_zips', 'deploy', '.zygote/logs', '.zygote/env', 'app_tree/env', '.zygote/models', '.zygote/chatbots', '.zygote/chatbot_clues', '.zygote/user/core_undo', 'app_tree/tools/c/build')     # (the chatbot window's sign-in never travels, whatever is ticked: every .zygote/user/<company>_profile folder is left out by package_files)    # (__pycache__ is left out wherever it is)
 ZYGOTE_ROOT = Path(__file__).resolve().parents[2]
 ICON_FILE = zpath(ZYGOTE_ROOT, 'assets', 'icons', 'zygote.ico')
 SYSTEM_ASSETS = ZYGOTE_ROOT / 'app' / 'assets'                              # Z 2.19.39: Zygote's own pictures and the credits live in the core (app\\assets), never in a project's icons folder
@@ -80,6 +82,11 @@ def under(rel, folder):
     return rel == folder or rel.startswith(folder + '/')
 
 
+def never_zipped(rel):
+    """Z 2.19.126.44: True for a path no ZIP ever carries (NEVER_ZIPPED, incl. the old .zygote/chatbot_clues): it can never count as changed, new or deleted."""
+    return any(under(rel, name) for name in NEVER_ZIPPED)
+
+
 def is_sacred(rel):
     return any(under(rel, name) for name in SACRED)
 
@@ -92,7 +99,7 @@ def is_nested_git(rel):
 
 # The project's own copy of Zygote and its settings: blue like the sacred folders (shown first, never copied, renamed or thrown away), but a build ZIP may still
 # write into them (only Update writes the core; nothing else is blocked).
-FROZEN = ('.zygote/core', '.zygote/config', '.zygote/bin')
+FROZEN = ('.zygote/core', '.zygote/config', '.zygote/bin', '.zygote/languages', '.zygote/chatbots')      # Z 2.19.126.29: the language files and the chatbot clues are core too: blue
 
 
 def is_protected_file(rel):
@@ -112,8 +119,8 @@ def now():
 # ---- the project's own record: TWO files. What belongs to the PROJECT travels with it (.zygote\config\project.json: name, icon, run settings, entry point, look, deploy settings,
 # the agents' saved prompts). What belongs to THIS COMPUTER stays out of every ZIP (.zygote\user\zygote.json: window place, zoom, layout, shells, console choice, git program...).
 # One rule: files in user never travel, files in config always do.
-PROJECT_KEYS = ('name', 'icon', 'run', 'entry', 'theme', 'outer_color', 'deploy', 'ai_prompts', 'license')
-PERSONAL_KEYS = ('chatbots', 'chatbot_microphone')               # Z 2.19.49: the chat addresses belong to the person, never to the project: this computer's record wins over a project.json that arrives in a ZIP
+PROJECT_KEYS = ('name', 'icon', 'run', 'entry', 'theme', 'outer_color', 'deploy', 'ai_prompts', 'license', 'language', 'output')
+PERSONAL_KEYS = ('chatbots', 'chatbot_microphone', 'env_python')               # Z 2.19.49: the chat addresses belong to the person, never to the project: this computer's record wins over a project.json that arrives in a ZIP
 
 
 def state_path(project):
@@ -149,6 +156,39 @@ def load_state(project):
     return state
 
 
+def write_json_whole(path, data):
+    """Z 2.19.125: ONE way to write a state or history JSON: the whole text goes to a file beside it, then os.replace puts it in place at once. Two Zygotes writing at the same moment (or a crash in the
+    middle) can no longer leave a half-written file. A write that cannot finish removes its own piece and the error is loud (nothing is swallowed)."""
+    path = Path(path)
+    beside = path.with_name(f'{path.name}.{os.getpid()}.part')
+    try:
+        with beside.open('w', encoding='utf-8') as handle:
+            handle.write(json.dumps(data, indent=2) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        replace_with_retry(beside, path)
+    except OSError:
+        beside.unlink(missing_ok=True)
+        raise
+
+
+REPLACE_TRIES = 3          # Z 2.19.125.1: FLAGGED DOCTRINE EXCEPTION (written reason): on Windows another Zygote holding the file for a moment makes os.replace raise PermissionError.
+REPLACE_PAUSE = 0.5        # The ONLY authorized pause: between those tries, on PermissionError only. Not a general timer. After the last try the error is raised, loud.
+
+
+def replace_with_retry(beside, path):
+    """os.replace, tried up to REPLACE_TRIES times with REPLACE_PAUSE between tries, for PermissionError only; any other error, or the last failure, is raised."""
+    import time
+    for attempt in range(1, REPLACE_TRIES + 1):
+        try:
+            os.replace(beside, path)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES:
+                raise
+            time.sleep(REPLACE_PAUSE)
+
+
 def save_state(project, state):
     """The project's keys go to the file that travels, the rest to the computer's file; a project key left over in the computer's file is removed (moved, not copied)."""
     mine = {key: value for key, value in state.items() if key in PROJECT_KEYS}
@@ -156,9 +196,9 @@ def save_state(project, state):
     path, travelling = state_path(project), project_state_path(project)
     if mine or travelling.is_file():
         travelling.parent.mkdir(parents=True, exist_ok=True)
-        travelling.write_text(json.dumps(mine, indent=2) + '\n', encoding='utf-8')
+        write_json_whole(travelling, mine)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(ours, indent=2) + '\n', encoding='utf-8')
+    write_json_whole(path, ours)
 
 
 def run_settings_missing(project):
@@ -190,7 +230,7 @@ def save_setting(key, value):
     settings = load_settings()
     settings[key] = value
     settings_path().parent.mkdir(parents=True, exist_ok=True)
-    settings_path().write_text(json.dumps(settings, indent=2) + '\n', encoding='utf-8')
+    write_json_whole(settings_path(), settings)
 
 
 def is_known_project(folder):
@@ -691,10 +731,71 @@ def judge_holds(project, plan, zip_path):
 CORE_REL = '.zygote/core'
 
 
+HELPER_TAG_PATTERN = re.compile(r'_[A-Za-z][A-Za-z0-9]*(?=\.\d)')          # Z 2.19.126.6: a helper's own tag inside a version (Z_2.19.126.5_Dude.2): the compare reads the numbers, never the tag
+
+
+def helper_tag(project, helper):
+    """The tag a helper's versions carry (Z_<Main's version>_<tag>.<n>): its short name with only letters and digits. A helper whose name has none raises: nothing is guessed."""
+    tag = re.sub(r'[^A-Za-z0-9]', '', helper_short_name((helper_record(project, helper) or {}).get('name', '')))
+    if not tag or not tag[0].isalpha():
+        raise ZygoteError('This helper has no name made of letters, so its versions cannot be tagged. Give it a name in the settings.')
+    return tag
+
+
+def helper_tags(project):
+    """Z 2.19.126.28: the tags of every saved helper (letters and digits only, from the data: never a list in code). A helper without a usable name has none and is left out; the page then reads its card by the numbers alone."""
+    found = []
+    for one in helpers(project):
+        try:
+            found.append(helper_tag(project, one['id']))
+        except ZygoteError:
+            continue
+    return sorted(set(found))
+
+
 def version_key(text):
     """The numbers of a version text as a tuple (Z_2.19.33 -> (2, 19, 33)), or None when it has none."""
-    numbers = re.findall(r'\d+', text or '')
+    numbers = re.findall(r'\d+', HELPER_TAG_PATTERN.sub('', text or ''))
     return tuple(int(number) for number in numbers) if numbers else None
+
+
+SENT_CODE_KEY = 'sent_code'                                 # Z 2.19.117: the code of the ZIP last sent to a chat (this computer's record, never the project's)
+
+
+def new_send_code():
+    """A random code for one send: letters the chat's own hex prefix never uses (G to Z, the data says which and how many), so it cannot be mistaken for that prefix."""
+    import secrets
+    texts = chatbot_texts()
+    return ''.join(secrets.choice(texts['send_code_letters']) for _ in range(int(texts['send_code_length'])))
+
+
+def coded_name(name, code):
+    """The name a ZIP is sent under: the code between underscore and the dot (Z_test_0.0.1.zip -> Z_test_0.0.1_QKMV.zip). Pages turn the underscore into a space, so the code stands alone as a word."""
+    path = Path(name)
+    return f'{path.stem}_{code}{path.suffix}'
+
+
+def strip_code(name, code):
+    """The name without the code Zygote put in (only that one, only as a whole word): a hex prefix the chatbot added is left alone. A name without the code is returned as it is."""
+    if not code:
+        return name
+    return re.sub(r'[_\s\-]?(?<![A-Za-z])' + re.escape(code) + r'(?![A-Za-z])', '', name, count=1, flags=re.IGNORECASE)
+
+
+def sent_code(project, helper=None):
+    """The code of the last ZIP sent to this chat, or '' (none sent, or already consumed by the ZIP that came back)."""
+    if helper:
+        return (helper_record(project, helper) or {}).get(SENT_CODE_KEY, '') or ''
+    return load_state(project).get(SENT_CODE_KEY, '') or ''
+
+
+def set_sent_code(project, code, helper=None):
+    if helper:
+        update_helper(project, helper, **{SENT_CODE_KEY: code})
+        return
+    state = load_state(project)
+    state[SENT_CODE_KEY] = code
+    save_state(project, state)
 
 
 def card_name_of(text):
@@ -873,9 +974,289 @@ def downloads_folder(project):
     return Path(project) / 'downloads'
 
 
-def chatbot_folder(project):
-    """The chatbot window's own storage on this computer (its sign-in, its downloads). Never in a ZIP (NEVER_ZIPPED)."""
-    return Path(project) / DOT / 'user' / 'chatbot'
+# ---- Z 2.19.90: the handoff (a file your chatbot made for ANOTHER Zygote project) ----------------------------------------------------------------------
+HANDOFF_PREFIX = 'HANDOFF'                       # the naming contract (DOCTRINE.md): a handoff file's name always starts with these capital letters, e.g. HANDOFF_Zygote_core_update.md
+HANDOFF_KEY = 'handoff'                          # in the computer's own record: {'taken': the card name last pressed, 'file': the file waiting to be handed over}
+HANDOFF_STATES = ('none', 'yellow', 'gray')
+
+
+def folder_word(name):
+    """A name as a folder name: the characters Windows does not allow become '_'."""
+    return re.sub(r'[\\/:*?"<>|]', '_', str(name).strip()) or '_'
+
+
+def handoffs_folder(project, helper=None):
+    """Where the handoff files land: the chat's own folder (Z 2.19.115: downloads\\<company>\\<chat id>, see chat_folder). Downloads is blue, Zygote's own, and never in a ZIP, so a
+    handoff never reaches Push ZIP."""
+    return chat_folder(project, helper)
+
+
+def is_handoff_name(name):
+    """A file the chat gives is a handoff when its name starts with HANDOFF and it is not a ZIP (a ZIP is always a build for Get ZIP)."""
+    return str(name).startswith(HANDOFF_PREFIX) and Path(str(name)).suffix.lower() not in ('', '.zip')
+
+
+def handoff_record(project, helper=None):
+    """The handoff record of the primary chat, or of the helper with this id (Z 2.19.92: each helper keeps its own)."""
+    if helper:
+        found = (helper_record(project, helper) or {}).get(HANDOFF_KEY)
+    else:
+        found = load_state(project).get(HANDOFF_KEY)
+    return dict(found) if isinstance(found, dict) else {}
+
+
+def set_handoff_record(project, taken, file, helper=None, dismissed=None):
+    """Keep which card was taken, which file waits (None for none) and which card was dismissed (Z 2.19.94; kept when not given). Only the computer's record changes."""
+    kept = handoff_record(project, helper)
+    record = {'taken': taken, 'file': file, 'dismissed': kept.get('dismissed') if dismissed is None else dismissed}
+    if helper:
+        update_helper(project, helper, **{HANDOFF_KEY: record})
+        return
+    state = load_state(project)
+    state[HANDOFF_KEY] = record
+    save_state(project, state)
+
+
+def dismiss_handoff_card(project, card_name, helper=None):
+    """The person does not want the card the chat offers: that card never lights the button again (a NEWER card does)."""
+    kept = handoff_record(project, helper)
+    set_handoff_record(project, kept.get('taken'), kept.get('file'), helper, dismissed=card_name)
+
+
+ENVELOPE_RE = re.compile(r'^\s*FROM\s+(.+?)\s+FOR\s+(.+?)\s*$')
+
+
+def handoff_envelope(path):
+    """The stamp on the first line inside a handoff file, 'FROM <chat> FOR <project>': (from, for), or None when the file has none (Z 2.19.94)."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as source:
+            first = source.readline()
+    except OSError:
+        return None
+    found = ENVELOPE_RE.match(first.lstrip('#*> \t'))
+    return (found.group(1), found.group(2)) if found else None
+
+
+TITLE_SCAN_LINES = 200            # Z 2.19.126.40: how far into a handoff file the title is looked for (a handoff starts with its heading; a file with none in the first 200 lines has no title)
+
+
+def handoff_title(path):
+    """Z 2.19.126.40 (pins 1624, 1625): the TITLE of a handoff is its first heading line: the first line that starts with # (the envelope line is not it, the file name is not it). The text without the #
+    marks, or None when the file has no heading or cannot be read. Read from the file every time."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as source:
+            for number, line in enumerate(source):
+                if number >= TITLE_SCAN_LINES:
+                    return None
+                text = line.strip()
+                if text.startswith('#'):
+                    return text.lstrip('#').strip() or None
+    except OSError:
+        return None
+    return None
+
+
+def handoff_tooltip(path):
+    """Z 2.19.126.40 (pin 1625): the hover words of a handoff file: its name, its title (first heading line) and its envelope ('From <chat> for <project>'), so old handoffs can be looked at and thrown away.
+    A line is left out when the file has none of it (no heading: no title line; no stamp: it says so)."""
+    lines = [Path(path).name]
+    title = handoff_title(path)
+    if title:
+        lines.append(f'Title: {title}')
+    stamp = handoff_envelope(path)
+    lines.append(f'From {stamp[0]} for {stamp[1]}' if stamp else 'No FROM ... FOR ... line in this file')
+    return '\n'.join(lines)
+
+
+def handoff_pending(project, helper=None):
+    """The handoff file that waits to be dragged out of the workbench, or None (none was taken, it was given, cleared, or the file is gone)."""
+    name = handoff_record(project, helper).get('file')
+    path = handoffs_folder(project, helper) / name if name else None
+    return path if path is not None and path.is_file() else None
+
+
+def handoff_key(name):
+    """One handoff in one shape: the chat card shows a title ("HANDOFF Zygote core update"), its side panel the file name ("HANDOFF_Zygote_core_update.md"); both give the same key."""
+    text = str(name or '').strip()
+    if Path(text).suffix.lower() in ('.md', '.txt', '.json', '.html', '.py', '.csv'):
+        text = text[:-len(Path(text).suffix)]
+    return ' '.join(re.sub(r'[_\-.\s]+', ' ', text).lower().split())
+
+
+def handoff_state(project, card_name, helper=None):
+    """What the Handoff button shows: 'yellow' = the chat has a handoff card that was not taken yet (a newer one overrides a waiting one), 'gray' = a taken handoff waits to be
+    dragged out of the workbench, 'none' = nothing to do."""
+    record = handoff_record(project, helper)
+    if card_name and handoff_key(card_name) not in (handoff_key(record.get('taken')), handoff_key(record.get('dismissed'))):
+        return 'yellow'
+    return 'gray' if handoff_pending(project, helper) is not None else 'none'
+
+
+MAIN_CHAT_ID = 'Main'                            # the main chat's fixed id in a downloads folder (a helper has its own id); Main is one chat among the company's chats
+OLD_PROFILE = 'chatbot_profile'                  # Z 2.19.109 to 2.19.114: the one profile every chat shared; it is renamed to the company Main is on (Z 2.19.115)
+
+
+def company_key(url):
+    """One company, one folder word: 'grok', 'chatgpt', 'claude', 'gemini' (the chatbot's name in data\\chatbots.json by its site), or the site itself when it is not in that list. '' gives 'chatbot'."""
+    from urllib.parse import urlparse
+    name = chatbot_name(url) if urlparse(url).netloc else 'chatbot'
+    return re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'chatbot'
+
+
+def profile_folder(project, url):
+    """The company's own storage on this computer (its sign-in and cache), shared by every chat of that company, the main chat too (Z 2.19.115). Never in a ZIP (package_files). No downloads here."""
+    return Path(project) / DOT / 'user' / f'{company_key(url)}_profile'
+
+
+def is_profile_folder(relative):
+    """True for .zygote/user/<anything>_profile: a sign-in folder, never in a ZIP."""
+    parts = Path(relative).as_posix().split('/')
+    return len(parts) == 3 and parts[0] == DOT and parts[1] == 'user' and parts[2].endswith('_profile')
+
+
+def adopt_old_profile(project, url):
+    """The main chat opens: the one shared profile of the builds before 115 becomes the profile of the company Main is on (a plain rename: nothing is copied, so the sign-in stays).
+    Returns True when it was renamed. A company folder that already exists is never touched."""
+    old = Path(project) / DOT / 'user' / OLD_PROFILE
+    new = profile_folder(project, url)
+    if old.is_dir() and not new.exists():
+        old.rename(new)
+        return True
+    return False
+
+
+def chat_address(project, helper=None):
+    """The address of one chat: the main chat's ticked address, or the helper's chat (its own, else the site it was made on)."""
+    if helper:
+        record = helper_record(project, helper) or {}
+        return record.get('url') or record.get('chatbot') or ''
+    return chosen_chatbot(project)
+
+
+def chat_folder(project, helper=None):
+    """Z 2.19.115: everything one chat is given lives in ONE folder, downloads\\<company>\\<chat id>: its branch ZIP and its handoffs. The id never changes (a rename moves nothing), the company
+    is the chat's chatbot. Zygote's workbench shows it with the chat's name and color."""
+    return downloads_folder(project) / company_key(chat_address(project, helper)) / (helper or MAIN_CHAT_ID)
+
+
+RECORDS_REL = '.zygote/zip'                       # Z 2.19.126.42: what Zygote KEEPS about a chat (its LAST_SENT.zip), protected, never zipped, one folder per chat by its fixed id (a rename moves nothing)
+CORE_ZIPS_REL = '.zygote/core_zips'               # Z 2.19.126.42: the CORE.zip Push CORE makes
+
+
+def record_folder(project, helper=None):
+    """Z 2.19.126.42: the ONE protected folder of a chat's kept copy: .zygote/zip/<chat id>. Never under downloads (that folder is disposable: anything there may be deleted at any time and is recreated
+    when a chatbot downloads something). The same for Main and every helper."""
+    return Path(project) / '.zygote' / 'zip' / (helper or MAIN_CHAT_ID)
+
+
+def fix_folder_case(folder):
+    """Z 2.19.126.44: a folder made earlier under another capitalization (main, before Main) is renamed to the right one, so the name the person sees is the name Zygote keeps. Windows and Linux alike:
+    the old name is found by a case-blind match among the parent's folders and renamed in two steps (a one-step rename of only the case is refused on Windows). Returns True when it renamed."""
+    folder = Path(folder)
+    if not folder.parent.is_dir():
+        return False
+    for one in folder.parent.iterdir():
+        if one.name.lower() == folder.name.lower() and one.name != folder.name and one.is_dir():
+            middle = one.with_name(one.name + '.renaming')
+            os.replace(one, middle)
+            os.replace(middle, folder)
+            return True
+    return False
+
+
+def chat_label(project, chat_id):
+    """What the workbench writes on a chat's folder (Z 2.19.115): the chat's CURRENT name ('Main' for the main chat), never its id. A folder of a chat Zygote has no record of keeps its id."""
+    if chat_id == MAIN_CHAT_ID:
+        return 'Main'
+    record = helper_record(project, chat_id)
+    return helper_short_name(record['name']) if record and record.get('name') else chat_id
+
+
+def chat_color(project, chat_id):
+    """The color of a chat's folder in the workbench: the helper's own color (read live from its record, so a new color shows at once), the main bar's grey for Main, None when unknown."""
+    if chat_id == MAIN_CHAT_ID:
+        return CHATBAR_GREY
+    record = helper_record(project, chat_id) or {}
+    at = record.get('color')
+    return TAB_COLORS[at][0] if isinstance(at, int) and not isinstance(at, bool) and 0 <= at < len(TAB_COLORS) else None
+
+
+BRANCH_ZIP = 'BRANCH.zip'                        # the one live copy of what a helper's chatbot gave (a new pull replaces it)
+
+
+def branch_zip(project, helper):
+    return chat_folder(project, helper) / BRANCH_ZIP
+
+
+def last_sent(project, helper=None):
+    """Z 2.19.126.34: the ONE kept copy of what a chat was last given (Main and every helper): see functional/last_sent.py."""
+    from functional.last_sent import LastSent
+    return LastSent(project, helper)
+
+
+CORE_BLUE = '#1e88e5'                              # Z 2.19.126.35: the Push CORE button (white letters): not Dude's navy, not the protected-folder blue
+CORE_ZIP_NAME = 'CORE.zip'                       # Z 2.19.126.35: the ZIP Push CORE gives a chat (one name, made again at every press; Z 2.19.126.42: in .zygote/core_zips)
+
+
+def core_zip_path(project):
+    return Path(project) / '.zygote' / 'core_zips' / CORE_ZIP_NAME
+
+
+def make_core_zip(project, dest=None):
+    """Z 2.19.126.35: the ZIP Push CORE gives a chat: the project's copy of Zygote's core (.zygote/core) and NOTHING else. The walk starts INSIDE the core folder, and every name is checked to be under it,
+    so no project file can get in; nothing is written but the ZIP itself (made beside its name first, then put in place). Returns the names it carries. Raises (loud) when the project has no core copy."""
+    project = Path(project)
+    top = project / DOT / 'core'
+    if not top.is_dir():
+        raise ZygoteError(f'{project} has no core copy ({top}), so there is no core to push.')
+    dest = Path(dest) if dest is not None else core_zip_path(project)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    beside = dest.with_name(dest.name + '.part')
+    names = []
+    try:
+        with zipfile.ZipFile(beside, 'w', zipfile.ZIP_DEFLATED) as target:
+            for folder, dirs, files in os.walk(top):
+                dirs[:] = sorted(one for one in dirs if one != '__pycache__')
+                for name in sorted(files):
+                    path = Path(folder) / name
+                    rel = path.relative_to(project).as_posix()
+                    if not under(rel, CORE_REL):
+                        raise ZygoteError(f'{rel} is not in the core folder: the core ZIP stops.')
+                    target.write(path, rel)
+                    names.append(rel)
+        if not names:
+            raise ZygoteError(f'The core copy {top} holds no file: there is no core to push.')
+        replace_with_retry(beside, dest)
+    except (OSError, ZygoteError):
+        beside.unlink(missing_ok=True)
+        raise
+    return names
+
+
+def core_only_due(behind):
+    """Z 2.19.126.35: True when the chat is behind in its core ONLY: the project's core is newer than the one in the chat's LAST_SENT.zip, and no project file is new, changed or deleted. Then (and only
+    then) the push is Push CORE."""
+    return bool(behind.get('core')) and not anything_changed(behind) and not behind.get('cold') and not behind.get('base_missing') and not behind.get('card')
+
+
+def keep_branch_zip(project, helper, path):
+    """A helper's ZIP has arrived: it becomes that helper's ONE live branch copy in its chat folder (a copy: the arrived file goes on to the install). Returns (the version the branch held
+    before, or None when it held none; the version it holds now, or None when the ZIP carries none). Nothing is thrown away quietly: the caller says when a copy was replaced."""
+    target = branch_zip(project, helper)
+    before = None
+    if target.is_file():
+        try:
+            before = inspect_zip(target)['version']
+        except ZygoteError:
+            before = '?'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if Path(path).resolve() != target.resolve():
+        shutil.copy2(path, target)
+    try:
+        now = inspect_zip(target)['version']
+    except ZygoteError:
+        now = None
+    return before, now
 
 
 def clean_chatbot_url(text):
@@ -899,6 +1280,58 @@ def chatbots(project):
     for index, one in enumerate(found):
         one['on'] = index == first
     return found
+
+
+def chatbot_lines(project, helper=None):
+    """The chat addresses a chat bar's drop list shows, first = the one this window is on. The primary: the project's chatbots (the ticked one first). A helper (Z 2.19.96):
+    its OWN address first (its record), then the project's chatbots of other sites; the project's list is only read, never written."""
+    from urllib.parse import urlparse
+    lines = chatbots(project)
+    if not helper:
+        return lines
+    record = helper_record(project, helper) or {}
+    own = str(record.get('url') or record.get('chatbot') or '').strip()        # a new helper has no chat address yet: its chatbot is the site it was made on
+    if not own:
+        return lines
+    site = urlparse(own).netloc
+    return [{'url': own, 'on': True}] + [one for one in lines if urlparse(one['url']).netloc != site]
+
+
+def chat_title(project, url):
+    """The name of the conversation saved at this chat address (the page's title, read when the chat was open), or '' when none is known."""
+    return str((load_state(project).get('chat_titles') or {}).get(str(url), ''))
+
+
+def set_chat_title(project, url, title):
+    """Keep a conversation's name next to its address (Z 2.19.104): the page title without the chatbot's name after it ('... - Claude'). A title that is only the chatbot's name is no name."""
+    name = chatbot_name(url)
+    text = str(title).strip()
+    if text.casefold().endswith(' - ' + name.casefold()):
+        text = text[:-(len(name) + 3)].strip()
+    if not text or text.casefold() in (name.casefold(), str(url).casefold()):
+        return False
+    state = load_state(project)
+    titles = dict(state.get('chat_titles') or {})
+    if titles.get(str(url)) == text:
+        return False
+    titles[str(url)] = text
+    state['chat_titles'] = titles
+    save_state(project, state)
+    return True
+
+
+def short_title(text, limit=40):
+    text = str(text).strip()
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '\u2026'
+
+
+def helper_menu_label(project, one):
+    """A helper's line in the Helpers list (Z 2.19.104): its name, the chatbot it is on, then the short name of its conversation when one is known:
+    'Chatbot helper 2: Claude: Zygote tests'. A fresh helper has just 'Chatbot helper 2: Claude'."""
+    url = one.get('url') or one.get('chatbot') or ''
+    label = f"{helper_short_name(one['name'])}: {chatbot_name(url)}"
+    title = chat_title(project, url)
+    return f'{label}: {short_title(title)}' if title else label
 
 
 def one_per_site(lines):
@@ -937,6 +1370,19 @@ def chosen_chatbot(project):
     return next((one['url'] for one in chatbots(project) if one['on']), '')
 
 
+def send_page_lines(project):
+    """Z 2.19.109: how many lines of the page Send page keeps (General settings): the person's number for this project, else the data file's (1000)."""
+    from functional import page_scrub
+    wanted = load_state(project).get('send_page_lines')
+    return int(wanted) if isinstance(wanted, int) and wanted > 0 else page_scrub.settings()['last_lines']
+
+
+def set_send_page_lines(project, count):
+    state = load_state(project)
+    state['send_page_lines'] = max(1, int(count))
+    save_state(project, state)
+
+
 def chatbot_microphone(project):
     """'Use microphone' (Chatbot settings, one per project, ON by default): the Chatbot window grants the page's microphone request to the ticked chat address only."""
     return bool(load_state(project).get('chatbot_microphone', True))
@@ -968,6 +1414,59 @@ def set_chatbot_email(project, text):
     if text and not re.match(r'^[^\s@]+@[^\s@]+\.[^\s@]+$', text):
         raise ZygoteError(f'"{text}" is not an email address.')
     save_setting('chatbot_email', text)
+
+
+EMAIL_PATTERN = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+
+
+def chatbot_emails():
+    """Z 2.19.100, Developer settings (User settings until 2.19.101): the sign-in email of each AI that has its own, {site: email}. Kept with this computer's settings (never in the project's record, so never in a ZIP, whatever is ticked)."""
+    found = load_settings().get('chatbot_emails', {})
+    return {str(site): str(email) for site, email in found.items() if str(email).strip()} if isinstance(found, dict) else {}
+
+
+def set_chatbot_emails(emails):
+    """Keep the per-AI emails ({site: email}); an empty one is dropped, every one is checked."""
+    clean = {}
+    for site, email in emails.items():
+        email = (email or '').strip()
+        if not email:
+            continue
+        if not EMAIL_PATTERN.match(email):
+            raise ZygoteError(f'"{email}" is not an email address.')
+        clean[str(site)] = email
+    save_setting('chatbot_emails', clean)
+
+
+def email_for_chat(project, url):
+    """The email to use for the AI whose page is `url`: its own when Developer settings has one for it, else the primary email, read at the moment of use (never a copy)."""
+    from urllib.parse import urlparse
+    return chatbot_emails().get(urlparse(url or '').netloc) or chatbot_email(project)
+
+
+def helper_full_name(text):
+    """A helper's name as its tab shows it: 'Chatbot' in front when it is missing, left alone when it is there (never doubled)."""
+    text = str(text).strip()
+    return text if text.casefold().startswith(HELPER_DEFAULT_NAME.split()[0].casefold()) else f'{HELPER_DEFAULT_NAME.split()[0]} {text}'
+
+
+def primary_name(project):
+    """The main chatbot's name as its tab shows it ('Chatbot Main' until the person renames it in place)."""
+    return helper_full_name(load_state(project).get('primary_name') or PRIMARY_DEFAULT_TAB)
+
+
+def set_primary_name(project, text):
+    state = load_state(project)
+    state['primary_name'] = helper_full_name(text) if str(text).strip() else ''
+    save_state(project, state)
+
+
+def helper_short_name(text):
+    """A helper's name without 'Chatbot' in front: what the settings panel and the right-click list show."""
+    text = str(text).strip()
+    word = HELPER_DEFAULT_NAME.split()[0]
+    rest = text[len(word):].strip() if text.casefold().startswith(word.casefold()) else text
+    return rest or text
 
 
 def chatbot_open(project):
@@ -1002,14 +1501,78 @@ def set_chatbot_mode(project, mode):
         save_state(project, state)
 
 
+def thread_paths(url):
+    """The address paths that are a conversation on this chatbot's site (data/chatbots.json 'threads'); '/chat/' and '/project/' always are (Claude's)."""
+    from urllib.parse import urlparse
+    site = urlparse(url).netloc
+    found = ['/chat/', '/project/']
+    for one in known_chatbots():
+        if urlparse(one['url']).netloc == site:
+            found += one['threads']
+    return found
+
+
 def chat_address_ok(saved, new):
-    """May `new` become the saved chat address? Only a chat page of the same site as the saved address (never a sign-in or other page)."""
+    """May `new` become the saved chat address? Only a chat page of the same site as the saved address (never a sign-in or other page). A conversation of the site
+    (Z 2.19.107.1: ChatGPT's /c/..., Gemini's /app/... too, from data/chatbots.json) is one."""
     from urllib.parse import urlparse
     old, now = urlparse(saved), urlparse(new)
     if now.scheme not in ('http', 'https') or now.netloc != old.netloc:
         return False
     path = now.path
-    return path.startswith('/chat/') or path.startswith('/project/') or (path == old.path and path not in ('', '/'))
+    return any(path.startswith(one) for one in thread_paths(saved)) or (path == old.path and path not in ('', '/'))
+
+
+HISTORY_KEY = 'chat_history'                     # in the computer's own record: site -> [{'url', 'title'}], the newest first; one history per chatbot SITE, shared by the primary and every helper
+
+
+def chat_history_limit():
+    """How many conversations a site's history keeps (data/chatbots.json 'history_limit')."""
+    try:
+        return int(json.loads(CHATBOTS_FILE.read_text(encoding='utf-8'))['history_limit'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The list of chatbots cannot be read ({CHATBOTS_FILE}): {error}') from error
+
+
+def chat_history(project, site):
+    """The conversations Zygote saw on this chatbot's site, newest first: [(address, name or '')]. Primary and helpers read the same list."""
+    found = (load_state(project).get(HISTORY_KEY) or {}).get(site) or []
+    return [(str(one['url']), str(one.get('title') or '')) for one in found if isinstance(one, dict) and one.get('url')]
+
+
+def remember_chat(project, url):
+    """A conversation address is put at the top of its site's history (no double; the oldest fall off at the limit). A page that is not a conversation is not kept. True when it changed."""
+    from urllib.parse import urlparse
+    site = urlparse(url).netloc
+    if not any(urlparse(url).path.startswith(one) for one in thread_paths(url)):
+        return False
+    state = load_state(project)
+    history = dict(state.get(HISTORY_KEY) or {})
+    found = [one for one in history.get(site) or [] if isinstance(one, dict) and one.get('url') != url]
+    kept = next((one for one in history.get(site) or [] if isinstance(one, dict) and one.get('url') == url), {})
+    found.insert(0, {'url': url, 'title': kept.get('title') or chat_title(project, url)})
+    history[site] = found[:chat_history_limit()]
+    if history == (state.get(HISTORY_KEY) or {}):
+        return False
+    state[HISTORY_KEY] = history
+    save_state(project, state)
+    return True
+
+
+def remember_chat_title(project, url, title):
+    """The conversation's name next to its entry of the history (set when the page title is known)."""
+    from urllib.parse import urlparse
+    state = load_state(project)
+    history = dict(state.get(HISTORY_KEY) or {})
+    found = [dict(one) for one in history.get(urlparse(url).netloc) or [] if isinstance(one, dict)]
+    for one in found:
+        if one.get('url') == url and one.get('title') != title:
+            one['title'] = title
+            history[urlparse(url).netloc] = found
+            state[HISTORY_KEY] = history
+            save_state(project, state)
+            return True
+    return False
 
 
 def set_chosen_chatbot_url(project, url):
@@ -1047,6 +1610,139 @@ def set_chatbot_auto_send(project, on):
     save_state(project, state)
 
 
+AUTO_SEND_SITES_KEY = 'auto_send_sites'          # Z 2.19.125: in the computer's own record: site -> True. Auto send is off for every company until the person ticks it (Chatbot settings, one tick per company)
+
+
+def auto_send_sites(project):
+    """{site: True} the companies the person ticked Auto send for on this computer."""
+    return {str(site): bool(on) for site, on in dict(load_state(project).get(AUTO_SEND_SITES_KEY, {})).items()}
+
+
+def auto_send_allowed(project, url):
+    """Does Zygote press Enter after it types the line for a chat at this address? The company's tick (off until ticked); a helper follows the company of its own chat."""
+    from urllib.parse import urlparse
+    return bool(auto_send_sites(project).get(urlparse(url or '').netloc, False))
+
+
+def set_auto_send_site(project, site, on):
+    state = load_state(project)
+    sites = dict(state.get(AUTO_SEND_SITES_KEY, {}))
+    if bool(on):
+        sites[site] = True
+    else:
+        sites.pop(site, None)
+    state[AUTO_SEND_SITES_KEY] = sites
+    save_state(project, state)
+
+
+def set_auto_send_for(project, url, on):
+    """The same, for the company of a chat address."""
+    from urllib.parse import urlparse
+    set_auto_send_site(project, urlparse(url).netloc, on)
+
+
+MIC_SITES_KEY = 'microphone_sites'               # in the computer's own record: site -> True/False. A site not in it follows the general 'Use microphone' (ON by default)
+
+
+def microphone_sites(project):
+    """{site: True/False} the person decided on this computer for the microphone."""
+    return {str(site): bool(on) for site, on in dict(load_state(project).get(MIC_SITES_KEY, {})).items()}
+
+
+def microphone_allowed(project, url):
+    """May the page at this address use the microphone? The site's own tick (Chatbot settings, per company) when it has one, else the general 'Use microphone' (ON by default)."""
+    from urllib.parse import urlparse
+    mine = microphone_sites(project)
+    site = urlparse(url).netloc
+    return mine[site] if site in mine else chatbot_microphone(project)
+
+
+def set_microphone_site(project, site, on):
+    state = load_state(project)
+    sites = dict(state.get(MIC_SITES_KEY, {}))
+    sites[site] = bool(on)
+    state[MIC_SITES_KEY] = sites
+    save_state(project, state)
+
+
+def companies(project=None):
+    """Z 2.19.124.4: the chatbot companies Zygote offers (data/chatbots.json), one line each: {'name', 'site', 'takes_zip'}. The list the per-company settings show."""
+    from urllib.parse import urlparse
+    return [{'name': one['name'], 'site': urlparse(one['url']).netloc, 'takes_zip': site_takes_zip(one['url']) is not False} for one in free_chatbots()[0]]
+
+
+def chat_events_path(project, helper=None):
+    """Z 2.19.124.4: the event log of ONE chat (a stable name: the company and the chat's id, never a date or a version). It lives in the logs folder (never in a ZIP)."""
+    return Path(project) / DOT / 'logs' / f'chat_events_{company_key(chat_address(project, helper))}_{(helper or MAIN_CHAT_ID).lower()}.log'
+
+
+def log_chat_event(project, helper, event, **details):
+    """One line per EVENT of the chat's dealings with Zygote: the date inside the line, the event, and what and where (card name/version, scroll offset, total height, turn number).
+    NEVER the chat's text. The file is a record people read: nothing ever happens because it exists. Returns the line."""
+    from datetime import datetime
+    parts = [datetime.now().astimezone().isoformat(timespec='seconds'), event] + [f'{key}={str(value).replace(chr(10), " ")}' for key, value in details.items() if value is not None]
+    line = '  '.join(parts)
+    path = chat_events_path(project, helper)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as handle:
+        handle.write(line + '\n')
+    return line
+
+
+def chat_event_key(address):
+    """Z 2.19.125: the part of a chat's address its event lines are kept under (the site and the path, no query): one conversation's lines never speak for another."""
+    from urllib.parse import urlparse
+    found = urlparse(str(address or ''))
+    return (found.netloc + found.path).rstrip('/')
+
+
+def chat_event_cards(project, helper, address=None):
+    """The versions of this project's ZIP cards the event log says this chat showed ('card_seen' lines), oldest first: what a fresh open knows of the conversation. [] with no log.
+    Z 2.19.125: with an address only the lines written under THAT conversation count (a line without one belongs to no known conversation)."""
+    path = chat_events_path(project, helper)
+    if not path.is_file():
+        return []
+    wanted = chat_event_key(address) if address is not None else None
+    found = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        words = line.split('  ')
+        if len(words) > 1 and words[1] == 'card_seen':
+            if wanted is not None and f'chat={wanted}' not in words[2:]:
+                continue
+            for word in words[2:]:
+                if word.startswith('versions='):
+                    found = [one for one in word[len('versions='):].split(',') if one]
+    return found
+
+
+ZIP_ALLOWED_KEY = 'zip_allowed'                  # in the computer's own record: site -> True. Off for every site until the person allows it (the first Send ZIP asks, or the Chatbot settings tick)
+
+
+def zip_allowed_sites(project):
+    """{site: True/False} the person decided on this computer (a site not in it is off)."""
+    return {str(site): bool(on) for site, on in dict(load_state(project).get(ZIP_ALLOWED_KEY, {})).items()}
+
+
+def zip_allowed(project, url):
+    """May Send ZIP send this project's ZIP to the chatbot at this address? Never for a site that does not take a ZIP (data/chatbots.json 'zip'); else only when the person allowed that site."""
+    from urllib.parse import urlparse
+    if site_takes_zip(url) is False:
+        return False
+    return bool(zip_allowed_sites(project).get(urlparse(url).netloc, False))
+
+
+def set_zip_allowed(project, site, on):
+    """Allow (or stop allowing) Send ZIP for a chatbot SITE (its host name), on this computer."""
+    state = load_state(project)
+    sites = dict(state.get(ZIP_ALLOWED_KEY, {}))
+    if bool(on):
+        sites[site] = True
+    else:
+        sites.pop(site, None)
+    state[ZIP_ALLOWED_KEY] = sites
+    save_state(project, state)
+
+
 CHAT_CLUES_FILE = Path(__file__).resolve().parents[1] / 'data' / 'chat_clues.json'
 SPEECH_MODEL_DIR = ZYGOTE_ROOT / '.zygote' / 'models' / 'vosk-small-en-us'      # Z 2.19.86: the listener's speech model (about 40 MB), put here once by Setup; never in a project ZIP or a core update (NEVER_ZIPPED)
 SPEECH_MODEL_URL = 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip'
@@ -1056,11 +1752,45 @@ VOICE_COMMANDS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'voice_comm
 CHATBOTS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'chatbots.json'
 
 
-def free_chatbots():
-    """The chatbots the first-run page offers (data/chatbots.json): ([{'name', 'url', 'free'}], the name chosen at the start). Unreadable or malformed: it says so, nothing is guessed."""
+def chatbot_entry(one):
+    """One line of data/chatbots.json as the program uses it. 'zip' and 'find_chat' are True or False (a line that does not say is False: nothing is assumed)."""
+    return {'name': str(one['name']), 'url': clean_chatbot_url(one['url']), 'free': str(one.get('free', '')), 'threads': [str(path) for path in one.get('threads', [])],
+            'zip': bool(one.get('zip', False)), 'find_chat': bool(one.get('find_chat', False))}
+
+
+def known_chatbots():
+    """Every site Zygote knows: the chatbots the first-run page offers, then the 'others' (not offered; a chatbot added by hand may be one of them)."""
     try:
         data = json.loads(CHATBOTS_FILE.read_text(encoding='utf-8'))
-        found = [{'name': str(one['name']), 'url': clean_chatbot_url(one['url']), 'free': str(one.get('free', ''))} for one in data['chatbots']]
+        return free_chatbots()[0] + [chatbot_entry(one) for one in data.get('others', [])]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The list of chatbots cannot be read ({CHATBOTS_FILE}): {error}') from error
+
+
+def site_record(url):
+    """The data/chatbots.json line of the site an address belongs to, or None (a chatbot Zygote does not know)."""
+    from urllib.parse import urlparse
+    site = urlparse(url).netloc
+    return next((one for one in known_chatbots() if urlparse(one['url']).netloc == site), None)
+
+
+def site_takes_zip(url):
+    """True or False when the site is known (data/chatbots.json 'zip'); None when it is not (the person decides)."""
+    record = site_record(url)
+    return None if record is None else record['zip']
+
+
+def site_finds_chat(url):
+    """True when Ctrl+K opens the site's chat finder (data/chatbots.json 'find_chat'); False for a site that does not (or is not known)."""
+    record = site_record(url)
+    return bool(record and record['find_chat'])
+
+
+def free_chatbots():
+    """The chatbots the first-run page offers (data/chatbots.json): ([{'name', 'url', 'free', 'threads'}], the name chosen at the start, how many conversations a site's history keeps). Unreadable or malformed: it says so, nothing is guessed."""
+    try:
+        data = json.loads(CHATBOTS_FILE.read_text(encoding='utf-8'))
+        found = [chatbot_entry(one) for one in data['chatbots']]
         first = str(data['first'])
         if not found or first not in [one['name'] for one in found]:
             raise ValueError('the list is empty or "first" is not in it')
@@ -1070,6 +1800,26 @@ def free_chatbots():
 
 
 CHATBOT_TEXTS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'chatbot_texts.json'
+PAGE_WORDS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'page_words.json'      # Z 2.19.97: the words the page parser looks for (functional/page_parser.py)
+
+
+def paste_file_lines():
+    """Z 2.19.112: a paste of this many lines or more goes into the chat as a text file held in memory, not typed (data/chatbot_texts.json, 'paste_file_lines'). Unreadable: it says so."""
+    try:
+        return int(json.loads(CHATBOT_TEXTS_FILE.read_text(encoding='utf-8'))['paste_file_lines'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The paste limit cannot be read ({CHATBOT_TEXTS_FILE}): {error}') from error
+
+
+TOASTS_SHOWN_FILE = Path(__file__).resolve().parents[1] / 'data' / 'toasts_shown.json'
+
+
+def toasts_shown():
+    """Z 2.19.118: the beginnings of the toasts that are shown (data/toasts_shown.json). Empty = no toast at all: every message is a Log line only. Unreadable: it says so."""
+    try:
+        return [str(one) for one in json.loads(TOASTS_SHOWN_FILE.read_text(encoding='utf-8'))['shown']]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The list of shown toasts cannot be read ({TOASTS_SHOWN_FILE}): {error}') from error
 
 
 def chatbot_texts():
@@ -1077,9 +1827,186 @@ def chatbot_texts():
     hello / introduction / bootstrap as before; Z 2.19.80: cold / core / files / same / closing are the parts of the Send ZIP line (see send_words)."""
     try:
         data = json.loads(CHATBOT_TEXTS_FILE.read_text(encoding='utf-8'))
-        return {name: str(data[name]).strip() for name in ('hello', 'introduction', 'bootstrap', 'cold', 'core', 'files', 'same', 'closing')}
-    except (OSError, ValueError, KeyError, TypeError) as error:
+        return {name: str(data[name]).strip() for name in ('hello', 'introduction', 'bootstrap', 'naming', 'naming_helper', 'envelope', 'cold', 'core', 'files', 'gone', 'pins', 'same', 'closing', 'play_word', 'no_box', 'not_signed_in', 'muted_label', 'muted_toast', 'unmuted_toast', 'never_sent', 'updated_ready', 'mute_unavailable', 'mute_failed', 'mic_muted_label', 'mic_muted_toast', 'mic_unmuted_toast', 'mic_mute_unavailable', 'mic_mute_failed', 'send_page_ask', 'send_page_empty', 'send_page_saved', 'send_page_line', 'send_page_label', 'box_busy', 'zip_not_project', 'helper_zip_kept', 'box_waiting', 'handoff_request_main', 'handoff_request_helper', 'handoff_guard_main', 'handoff_guard_helper', 'cancel_handoff', 'primary_guard', 'find_chat_label', 'allow_zip_label', 'allow_zip_tip', 'zip_not_taken_tip', 'zip_off_tip', 'zip_send_title', 'zip_send_ask', 'zip_send_once', 'zip_send_always', 'zip_send_cancel', 'zip_send_cancelled', 'zip_auto_title', 'zip_auto_ask', 'zip_auto_label', 'zip_get_title', 'zip_get_ask', 'zip_get_once', 'zip_get_always', 'zip_get_keep', 'zip_get_cancel', 'zip_get_kept', 'zip_auto_footer', 'general_title', 'page_lines_label', 'page_lines_tip', 'smart_label', 'smart_tip', 'helper_limit_note', 'send_page_go', 'send_page_download', 'send_page_cancel', 'send_page_downloaded', 'changed_files_lead', 'changed_files_total', 'core_needs_lead', 'core_held_line', 'core_mine_line', 'up_to_date', 'branch_kept', 'branch_replaced', 'push_request_line', 'helper_lead', 'return_rule_helper', 'send_code_letters', 'send_code_length', 'rebase_title', 'rebase_ask', 'rebase_start', 'rebase_cancel', 'rebase_cancelled', 'rebase_no_branch', 'rebase_pulling', 'rebase_merged', 'rebase_waiting_resolve', 'rebase_resolver_title', 'rebase_resolver_lead', 'rebase_resolver_file', 'rebase_resolver_main', 'rebase_resolver_branch', 'rebase_resolver_confirm', 'rebase_resolver_cancel', 'rebase_done', 'rebase_line', 'rebase_continue', 'rebase_resolve', 'rebase_abort', 'rebase_abort_ask', 'rebase_aborted', 'rebase_bubble_lead', 'rebase_bubble_stage', 'rebase_bubble_conflicts', 'rebase_bubble_hint', 'rebase_view_files', 'rebase_word_pull', 'rebase_word_merge', 'rebase_word_resolve', 'rebase_word_test', 'rebase_word_push', 'rebase_stage_pull', 'rebase_stage_merge', 'rebase_stage_resolve', 'rebase_stage_push', 'rebase_busy', 'rebase_resolver_all_main', 'rebase_resolver_conflicts', 'rebase_resolver_use_main', 'rebase_resolver_use_branch', 'rebase_resolver_contrib_main', 'rebase_resolver_contrib_branch', 'rebase_resolver_contributions', 'rebase_resolver_contrib_lead', 'rebase_resolver_from_main', 'rebase_resolver_from_branch', 'resolver_open_tip', 'rebase_resolver_all_branch', 'rebase_resolver_cluster', 'run_bar_title', 'run_bar_ready', 'run_bar_run', 'run_bar_stop', 'run_bar_log', 'run_bar_delete', 'run_bar_approve', 'run_bar_cleanup', 'run_bar_running', 'run_bar_ended', 'run_bar_stopped', 'run_bar_no_log', 'run_bar_log_line', 'run_bar_delete_ask', 'run_bar_deleted', 'run_bar_cleanup_ask', 'run_bar_cleanup_done', 'run_bar_started', 'rebase_stage_test', 'rebase_waiting_test', 'merge_release_line', 'merge_notes_title', 'merge_notes_branch_head', 'please_log_in', 'allow_state_on', 'allow_state_off', 'pull_nothing_toast', 'pull_nothing_base_toast', 'repair_note', 'push_ignored_sending', 'pull_click_toast', 'resend_title', 'resend_ask', 'resend_yes', 'resend_no', 'again', 'return_rule', 'helper_get_tip', 'helper_send_tip', 'grey_push_title', 'grey_push_ask_helper', 'grey_push_ask_main', 'grey_pull_title', 'grey_pull_ask_helper', 'grey_pull_ask_main', 'grey_ok', 'grey_cancel', 'flavor_ask_label', 'flavor_introduce_label', 'ask_callout', 'ask_line', 'pull_ask_line', 'quiet_note', 'push_note', 'push_again_note', 'push_again_toast', 'push_card_reason', 'restart_title', 'restart_required', 'restart_button', 'reply_marker', 'reply_none_phrase', 'reply_pull_phrase', 'reply_none_toast', 'reply_pull_line', 'companies_title', 'companies_note', 'company_zip_label', 'company_mic_label', 'company_send_label', 'company_send_tip', 'auto_install_label', 'auto_install_tip', 'company_zip_none_tip', 'rebase_recorded', 'rebase_nothing_changed', 'reset_menu', 'reset_title', 'reset_ask', 'reset_item_request', 'reset_item_files', 'reset_item_record', 'reset_nothing', 'reset_done', 'reset_cancel', 'run_bar_view', 'run_bar_open', 'run_bar_run_tip', 'run_bar_stop_tip', 'run_bar_divider', 'run_bar_approve_ask', 'run_bar_approve_yes', 'run_bar_approve_no', 'run_bar_clear_ask', 'run_bar_clear_yes', 'run_bar_clear_no', 'run_bar_clear_stopped', 'run_failed_title', 'run_failed_text', 'run_bar_view_none', 'title_of_test', 'abort_quiet_label', 'run_bar_params_hint', 'run_bar_params_tip', 'run_bar_params_edit', 'run_bar_params_pick', 'run_bar_params_clear', 'run_bar_params_gone', 'run_bar_log_head_run', 'run_bar_log_head_crash', 'run_bar_log_head_zygote', 'run_bar_log_empty', 'run_bar_opened', 'changed_cluster_line', 'changed_cluster_words', 'rebase_resolver_file_cluster', 'rebase_declined', 'rebase_base_line', 'rebase_versions_line', 'rebase_branch_older', 'sent_copy_kept', 'last_sent_name', 'last_sent_moved', 'core_push_label', 'core_push_tip', 'core_push_bubble', 'core_push_versions', 'core_push_line', 'core_push_note', 'core_push_sent_line', 'core_rides_line', 'base_missing_callout', 'base_missing_tip', 'base_missing_reason', 'base_missing_push_callout', 'rebase_branch_stale', 'rebase_no_record', 'reset_helper_ask', 'reset_helper_done', 'pull_reset_line', 'pull_reset_line_plain', 'pull_reset_done', 'pull_reset_not_asked', 'pull_cancel_menu', 'pull_cancel_done', 'pull_reset_menu', 'push_blocked_tip', 'push_blocked_main_tip', 'push_blocked_main_bubble', 'pull_blocked_tip', 'cancelled_push_title', 'cancelled_push_ask', 'cancelled_push_yes', 'cancelled_push_no', 'cancelled_push_warning', 'pull_menu_reset_title', 'reset_item_declined', 'helper_branch_line', 'helper_main_line', 'helper_get_lead', 'helper_get_line', 'helper_changed_files_lead', 'helper_get_files_note', 'push_core_only_line', 'pull_grey_line', 'pull_grey_why_same', 'pull_grey_why_passed', 'pull_grey_why_nokey', 'log_runs_kept', 'merge_view_nothing', 'pull_request_line', 'merge_view_opened', 'run_bar_review_merge_tip', 'run_bar_review_merge', 'merge_view_go', 'merge_view_binary', 'merge_view_pick', 'merge_view_chose_branch', 'merge_view_chose_main', 'merge_view_head_conflicts', 'merge_view_head_main', 'merge_view_head_branch', 'merge_view_lead', 'merge_view_title', 'run_bar_approve_said_no', 'run_bar_approve_said_yes')}
+    except KeyError as error:                                    # Z 2.19.118: a word this program needs is not in the file: the program and its data are from different versions (a half-finished install)
+        raise ZygoteError(f'The chatbot texts ({CHATBOT_TEXTS_FILE}) have no {error}: this program and its data file are from different versions. Drop the whole ZIP again.') from error
+    except (OSError, ValueError, TypeError) as error:
         raise ZygoteError(f'The chatbot texts cannot be read ({CHATBOT_TEXTS_FILE}): {error}') from error
+
+
+DISPLAY_PAUSE_FILE = Path(__file__).resolve().parents[1] / 'data' / 'display_pause.json'
+
+
+def display_pause_ms():
+    """Z 2.19.126.5: how long a stage word stays on a button before the next word may replace it (data/display_pause.json, key ms). Display only. Unreadable: it says so."""
+    try:
+        return int(json.loads(DISPLAY_PAUSE_FILE.read_text(encoding='utf-8'))['ms'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The display pause cannot be read ({DISPLAY_PAUSE_FILE}): {error}') from error
+
+
+LOG_BAR_LOOK_FILE = Path(__file__).resolve().parents[1] / 'data' / 'log_bar_look.json'
+
+
+def log_bar_fill():
+    """Z 2.19.126.7: the charcoal (very dark, not black) of the bars under the Zygote log, the Project log and the Console (data/log_bar_look.json, key fill). Unreadable or not a color: it says so."""
+    try:
+        fill = str(json.loads(LOG_BAR_LOOK_FILE.read_text(encoding='utf-8'))['fill'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The log bar look cannot be read ({LOG_BAR_LOOK_FILE}): {error}') from error
+    if not re.fullmatch(r'#[0-9a-fA-F]{6}', fill):
+        raise ZygoteError(f'The log bar fill {fill!r} in {LOG_BAR_LOOK_FILE} is not a color like #2b2e33.')
+    return fill
+
+
+RUN_BAR_LOOK_FILE = Path(__file__).resolve().parents[1] / 'data' / 'run_bar_look.json'
+PROJECT_SWITCH = '--project'
+
+
+def run_bar_look():
+    """Z 2.19.126.8: the numbers of the review's run bar (data/run_bar_look.json): gap (pixels before Send log) and remember (how many launch parameters are kept per chatbot). Unreadable or wrong: it says so."""
+    try:
+        data = json.loads(RUN_BAR_LOOK_FILE.read_text(encoding='utf-8'))
+        gap, remember = data['gap'], data['remember']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The run bar look cannot be read ({RUN_BAR_LOOK_FILE}): {error}') from error
+    for name, number in (('gap', gap), ('remember', remember)):
+        if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+            raise ZygoteError(f'The run bar look has a wrong {name}: {number!r} in {RUN_BAR_LOOK_FILE}.')
+    return {'gap': gap, 'remember': remember}
+
+
+def is_review_run():
+    """True in a merged copy that a review started (it was given a title for this run): it opens the review project and nothing else (no chat window, no update offer)."""
+    return bool(LAUNCH['title'])
+
+
+def split_launch_words(text):
+    """The launch parameters of the box as the words of one command line: spaces separate, a double quote keeps spaces inside one word (a path). Nothing else is read into them."""
+    words, word, quoted, started = [], '', False, False
+    for letter in str(text):
+        if letter == '"':
+            quoted, started = not quoted, True
+        elif letter.isspace() and not quoted:
+            if started:
+                words.append(word)
+            word, started = '', False
+        else:
+            word, started = word + letter, True
+    if quoted:
+        raise ZygoteError(f'The launch parameters have a quote that is never closed: {text}')
+    if started:
+        words.append(word)
+    return words
+
+
+def drop_words(path):
+    """What a dropped file or folder writes into the box: a folder is a project to open ("--project <path>"), a file is just its path. Nothing runs from the drop."""
+    one = Path(path)
+    return f'{PROJECT_SWITCH} "{one}"' if one.is_dir() else f'"{one}"'
+
+
+def launch_missing(text):
+    """True when a word of these launch parameters is a path (it holds a slash) that is not on this computer (the box shows such an entry grey, never hides it)."""
+    for word in split_launch_words(text):
+        if not word.startswith('--') and ('/' in word or '\\' in word) and not Path(word).exists():
+            return True
+    return False
+
+
+def launch_params(project, helper):
+    """The launch parameters this chatbot ran with last, newest first (this computer's record, kept across builds, restarts and push requests)."""
+    saved = load_state(project).get('launch_params', {})
+    found = saved.get(helper, []) if isinstance(saved, dict) else []
+    return [str(one) for one in found] if isinstance(found, list) else []
+
+
+def remember_launch_param(project, helper, text):
+    """Keep one launch parameter text for this chatbot: newest first, the same text only once, only `remember` of them (data). Empty text is not kept."""
+    text = str(text).strip()
+    if not text:
+        return launch_params(project, helper)
+    kept = [text] + [one for one in launch_params(project, helper) if one != text]
+    kept = kept[:run_bar_look()['remember']]
+    state = load_state(project)
+    saved = state.get('launch_params')
+    saved = dict(saved) if isinstance(saved, dict) else {}
+    saved[helper] = kept
+    state['launch_params'] = saved
+    save_state(project, state)
+    return kept
+
+
+def forget_launch_param(project, helper, text):
+    """The person deletes one entry of the list: the only way an entry goes."""
+    kept = [one for one in launch_params(project, helper) if one != text]
+    state = load_state(project)
+    saved = state.get('launch_params')
+    saved = dict(saved) if isinstance(saved, dict) else {}
+    saved[helper] = kept
+    state['launch_params'] = saved
+    save_state(project, state)
+    return kept
+
+
+def release_cluster():
+    """The files a merge rebuilds from the merged result instead of asking (data/release_cluster.json): the version files, START_HERE, the commit text and the release notes (one folder and one name start, both declared there).
+    Unreadable or missing a key: it says so, nothing is guessed."""
+    try:
+        data = json.loads(RELEASE_CLUSTER_FILE.read_text(encoding='utf-8'))
+        return {'files': [str(one) for one in data['files']], **{name: str(data[name]) for name in ('notes_folder', 'notes_prefix', 'commit_file', 'start_file', 'version_file', 'build_file')}}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The release cluster list cannot be read ({RELEASE_CLUSTER_FILE}): {error}') from error
+
+
+def in_release_cluster(rel):
+    """True when this name inside the project belongs to the release cluster (a declared file, or a release notes file in the declared folder)."""
+    cluster = release_cluster()
+    rel = str(rel)
+    if rel in cluster['files']:
+        return True
+    folder, _slash, name = rel.rpartition('/')
+    return folder == cluster['notes_folder'] and name.startswith(cluster['notes_prefix'])
+
+
+UI_TEXTS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'ui_texts.json'
+
+
+def ui_texts():
+    """The words of the main window's header (data/ui_texts.json). Unreadable or malformed: it says so, nothing is guessed."""
+    try:
+        data = json.loads(UI_TEXTS_FILE.read_text(encoding='utf-8'))
+        return {name: str(data[name]).strip() for name in ('run_test_label', 'run_test_tip', 'project_location', 'location_tick', 'location_tick_tip', 'location_grey', 'chat_link_label', 'core_label', 'core_copy_label', 'core_copy_tip', 'core_updated_splash', 'update_to_label', 'update_to_tip', 'no_runner_text', 'no_runner_button')}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The window texts cannot be read ({UI_TEXTS_FILE}): {error}') from error
+
+
+LOCATION_ABSOLUTE_KEY = 'location_absolute'          # Z 2.19.126.43: this computer's own choice of the Location line (the tick: absolute path or the place in the workbench)
+LOCATION_ROOT = 'root'
+LOCATION_ARROW = '  \u2192  '                           # the same arrow as the breadcrumb over the folder view
+
+
+def location_absolute():
+    """The sticky tick of the Location line (kept in this computer's settings, so it stays between restarts). Off until the person ticks it."""
+    return bool(load_settings().get(LOCATION_ABSOLUTE_KEY, False))
+
+
+def set_location_absolute(on):
+    save_setting(LOCATION_ABSOLUTE_KEY, bool(on))
+
+
+def location_words(project, folder, absolute):
+    """What the Location line says for the folder the view shows. absolute: the whole path. Not absolute: where the folder is in the workbench: `root` for the project's top folder, else
+    `root -> sub -> sub`. A folder outside the project (or no project open) has no place in a workbench: its whole path is shown. No folder at all (the drives): `Computer`."""
+    if folder in (None, ''):
+        return 'Computer'
+    if absolute or project is None:
+        return str(folder)
+    relative = project_relative(project, folder)
+    if relative is None:
+        return str(folder)
+    parts = Path(relative).parts if str(relative) not in ('', '.') else ()
+    return LOCATION_ARROW.join((LOCATION_ROOT,) + tuple(parts))
 
 
 def chatbot_follow(project):
@@ -1094,11 +2021,34 @@ def set_chatbot_follow(project, on):
         save_state(project, state)
 
 
+def merge_cleanup(project):
+    """'Clean up test files every time' (the run bar's tick box): when ON, approving a merge removes its test folder without asking. OFF by default, kept for the project."""
+    return bool(load_state(project).get('merge_cleanup', False))
+
+
+def set_merge_cleanup(project, on):
+    state = load_state(project)
+    if bool(state.get('merge_cleanup', False)) != bool(on):
+        state['merge_cleanup'] = bool(on)
+        save_state(project, state)
+
+
+def play_word(url):
+    """The word Play types (Z 2.19.96): "Hello, <the chatbot of this window>", the words in data/chatbot_texts.json. One function, so the word and the tooltips never disagree."""
+    return chatbot_texts()['play_word'].format(chatbot=chatbot_name(url))
+
+
+def chatbot_captures_folder(project, chatbot):
+    """Z 2.19.107: where the scrubbed pages of one chatbot type are kept (.zygote/user/chatbot_captures/<chatbot>/captures): under user, so a core update never touches them. Made when asked."""
+    safe = ''.join(letter if (letter.isalnum() or letter in ' -_') else '_' for letter in str(chatbot)).strip() or 'chatbot'
+    return clean_path(project) / DOT / 'user' / 'chatbot_captures' / safe / 'captures'
+
+
 def chatbot_name(url):
     """The name of the chatbot an address belongs to (from data/chatbots.json by its site), or the site itself when it is not in that list."""
     from urllib.parse import urlparse
     site = urlparse(url).netloc
-    for one in free_chatbots()[0]:
+    for one in known_chatbots():
         if urlparse(one['url']).netloc == site:
             return one['name']
     return site
@@ -1125,7 +2075,10 @@ def chat_clues():
             float(spec['min']), float(spec['exact']), float(spec['near_box'])
             for clue in spec['clues']:
                 str(clue['text']), float(clue['weight'])
-        return {'press_at': press_at, 'press_at_with_guard': press_at_with_guard, 'guard_word': guard_word, 'kinds': kinds}
+        outline = {str(k): str(v) for k, v in dict(data['outline']).items()}
+        boxes = {str(host): [str(one) for one in list(found)] for host, found in dict(data.get('card_boxes') or {}).items()}      # Z 2.19.126.1: per site, the boxes a ZIP card lives in
+        rows = {str(host): {'selector': str(one['selector']), 'label': str(one['label'])} for host, one in dict(data.get('page_rows') or {}).items()}      # Z 2.19.126.9: per site, how the page numbers its messages ("Message 29 of 34"): a page that draws only the newest turns says so
+        return {'press_at': press_at, 'press_at_with_guard': press_at_with_guard, 'guard_word': guard_word, 'kinds': kinds, 'outline': outline, 'card_boxes': boxes, 'page_rows': rows}
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise ZygoteError(f'The chat clues cannot be read ({CHAT_CLUES_FILE}): {error}') from error
 
@@ -1174,8 +2127,10 @@ CHAT_LEAVES_OUT = ("app_tree/notes/PROJECT_HISTORY.json", ".zygote/config/projec
 FILES_LISTED = 12
 
 
-def stat_fingerprints(project):
-    """{name inside the ZIP: [size, modified ns]} of the files a ZIP carries, the core left out (the core is compared by its version). A cheap fingerprint: no file is read."""
+def stat_fingerprints(project, with_hash=False):
+    """{name inside the ZIP: [size, modified ns]} of the files a ZIP carries, the core left out (the core is compared by its version). A cheap fingerprint: no file is read.
+    with_hash (when a ZIP is recorded as sent: the files are read for the ZIP anyway): a third number, the file's checksum, so a file that only got a new date (unzipped again, copied)
+    is not called changed (Z 2.19.91: the README that was identical)."""
     found = {}
     for path, name in package_files(project, False, False):
         if under(name, CORE_REL) or name in CHAT_LEAVES_OUT:
@@ -1184,24 +2139,148 @@ def stat_fingerprints(project):
             info = path.stat()
         except OSError:
             continue                                             # gone while looking; the watcher names a file or folder it cannot reach
-        found[name] = [info.st_size, info.st_mtime_ns]
+        found[name] = [info.st_size, info.st_mtime_ns] + ([file_checksum(path)] if with_hash else [])
     return found
 
 
-def chat_record(project):
-    """What the chat was last given: {'core': version text or None, 'files': fingerprints}; None = nothing was ever sent (a cold start)."""
-    return load_state(project).get(CHAT_KEY)
+def file_checksum(path):
+    """The checksum of a file's bytes (zlib.crc32), or None when it cannot be read."""
+    import zlib
+    try:
+        return zlib.crc32(Path(path).read_bytes())
+    except OSError:
+        return None
 
 
-def set_chat_record(project, chat_core, files):
+def same_file(held, now, path):
+    """True when the file is as the record says: the same size and date, or (same size, new date) the same checksum when the record has one."""
+    if held is None or now is None:
+        return held == now
+    if held[:2] == now[:2]:
+        return True
+    return len(held) > 2 and held[0] == now[0] and held[2] is not None and file_checksum(path) == held[2]
+
+
+BY_ADDRESS_KEY = 'chat_by_address'              # Z 2.19.121: in the computer's own record: chat ADDRESS -> {'core', 'files'}: what that conversation was last given. One record per conversation (company and address), never per project
+PENDING_SENT = {}                               # memory only (never a file): a ZIP sent to a new chat whose address has no ID yet, held until the page gets its address: (project, helper) -> record
+
+
+def is_chat_address(url):
+    """True when the address is one conversation of its site (its path starts with a thread path: /c/, /app/, /chat/...). A bare address, a login page or a new chat is not."""
+    from urllib.parse import urlparse
+    path = urlparse(url or '').path
+    return bool(path) and any(path.startswith(one) for one in thread_paths(url))
+
+
+def address_key(url):
+    """The address a record is kept under: the conversation, without any ?query or #part."""
+    return str(url).split('#')[0].split('?')[0]
+
+
+def current_chat_address(project, helper=None):
+    """The saved chat address of the primary (the ticked chatbot) or of one helper; '' when there is none."""
+    if helper:
+        return str((helper_record(project, helper) or {}).get('url') or '')
+    return next((one['url'] for one in chatbots(project) if one['on']), '')
+
+
+def drop_old_chat_records(project):
+    """Z 2.19.121: the records of the builds before (one per project, one per helper) are dropped: a record belongs to a chat address now, so every chat starts fresh as 'never sent'.
+    Returns how many were dropped."""
+    dropped = 0
     state = load_state(project)
-    state[CHAT_KEY] = {'core': chat_core, 'files': files}
+    if state.pop(CHAT_KEY, None) is not None:
+        dropped += 1
+        save_state(project, state)
+    for one in helpers(project):
+        if one.get(CHAT_KEY) is not None:                 # Z 2.19.124.2: only a slot that holds a record counts (an emptied slot counted again at every start)
+            update_helper(project, one['id'], **{CHAT_KEY: None})
+            dropped += 1
+    return dropped
+
+
+def chat_record(project, helper=None, address=None):
+    """What the conversation at `address` was last given: {'core': version text or None, 'files': fingerprints}; None = this address was never sent anything ('never sent': a new chat, a
+    login page, any page that is not a conversation). `address` is the page's address; it is the saved chat address when not given. A project with no chat address at all keeps the one
+    old slot (it has no page to follow)."""
+    where = address if address is not None else current_chat_address(project, helper)
+    if not where:
+        return (helper_record(project, helper) or {}).get(CHAT_KEY) if helper else load_state(project).get(CHAT_KEY)
+    if not is_chat_address(where):
+        return None
+    return (load_state(project).get(BY_ADDRESS_KEY) or {}).get(address_key(where))
+
+
+CHAT_HISTORY = 4                                                           # Z 2.19.126.13: how many earlier sent records a chat's record keeps (the common base of a branch ZIP is one of them)
+
+
+def with_history(before, record):
+    """Z 2.19.126.13: `record` (what the chat was just given) carries the records it replaces, newest first, so the ZIP the chat's own work grew from is still known after a later send."""
+    if not before or not before.get('files'):
+        return record
+    earlier = [{'core': before.get('core'), 'files': before['files']}] + list(before.get('history') or [])
+    record['history'] = earlier[:CHAT_HISTORY]
+    return record
+
+
+def set_chat_record(project, chat_core, files, helper=None, address=None):
+    where = address if address is not None else current_chat_address(project, helper)
+    before = chat_record(project, helper, where) if (not where or is_chat_address(where)) else None
+    record = with_history(before, {'core': chat_core, 'files': files})
+    if not where:
+        if helper:
+            update_helper(project, helper, **{CHAT_KEY: record})
+        else:
+            state = load_state(project)
+            state[CHAT_KEY] = record
+            save_state(project, state)
+        return
+    if not is_chat_address(where):
+        PENDING_SENT[(str(project), helper)] = record                       # a new chat: the record is written when its address gets an ID
+        return
+    state = load_state(project)
+    found = dict(state.get(BY_ADDRESS_KEY) or {})
+    found[address_key(where)] = record
+    state[BY_ADDRESS_KEY] = found
     save_state(project, state)
 
 
-def record_sent(project):
-    """A ZIP of the project as it is now was given to the chat."""
-    set_chat_record(project, core_version(project), stat_fingerprints(project))
+def clear_chat_record(project, helper=None, address=None):
+    """Z 2.19.126.7 (Reset): forget what the chat at `address` was given: it counts as never sent again. True when a record was removed."""
+    where = address if address is not None else current_chat_address(project, helper)
+    removed = PENDING_SENT.pop((str(project), helper), None) is not None
+    if not where:
+        if helper:
+            removed = removed or (helper_record(project, helper) or {}).get(CHAT_KEY) is not None
+            update_helper(project, helper, **{CHAT_KEY: None})
+        else:
+            state = load_state(project)
+            removed = removed or state.pop(CHAT_KEY, None) is not None
+            save_state(project, state)
+        return removed
+    if not is_chat_address(where):
+        return removed
+    state = load_state(project)
+    found = dict(state.get(BY_ADDRESS_KEY) or {})
+    removed = found.pop(address_key(where), None) is not None or removed
+    state[BY_ADDRESS_KEY] = found
+    save_state(project, state)
+    return removed
+
+
+def adopt_pending_record(project, helper, address):
+    """The page of a new chat got its address: what was sent to it is kept under that address. True when a record was written."""
+    record = PENDING_SENT.get((str(project), helper))
+    if record is None or not is_chat_address(address):
+        return False
+    del PENDING_SENT[(str(project), helper)]
+    set_chat_record(project, record['core'], record['files'], helper, address)
+    return True
+
+
+def record_sent(project, helper=None, address=None):
+    """A ZIP of the project as it is now was given to the chat (of the primary, or of one helper) at the page's address."""
+    set_chat_record(project, core_version(project), stat_fingerprints(project, True), helper, address)
 
 
 def record_landed(project, report):
@@ -1216,22 +2295,62 @@ def record_landed(project, report):
         chat_core = core_version(project)
     else:
         chat_core = before.get('core')
-    files = stat_fingerprints(project)
+    files = stat_fingerprints(project, True)
     for rel in report.get('kept', []):
         files.pop(rel, None)
     set_chat_record(project, chat_core, files)
 
 
-def chat_behind(project):
-    """How far behind the chat is: {'cold': True when nothing was ever sent, 'core': (what the chat holds, the project's) or None, 'files': names that differ since the record}."""
-    record = chat_record(project)
+def chat_behind(project, helper=None, address=None):
+    """How far behind the chat is: {'cold': True when nothing was ever sent, 'core': (what the chat holds, the project's) or None, 'files': names new or changed since the record,
+    'gone': names the chat holds that are deleted now (Z 2.19.90: a deleted file is named on its own, never as changed), 'base_missing': True when the chat was sent something but its LAST_SENT.zip is not there}.
+    Z 2.19.126.34: what the chat holds comes from the real file (LAST_SENT.zip), never from the note of the send; with no copy the core is NOT guessed from the record: 'core' is None and 'base_missing' says why."""
+    record = chat_record(project, helper, address)
     if record is None:
-        return {'cold': True, 'core': None, 'files': []}
+        return {'cold': True, 'core': None, 'files': [], 'gone': [], 'base_missing': False}
     mine = core_version(project)
-    held = record.get('files', {})
+    held = {name: one for name, one in record.get('files', {}).items() if not never_zipped(name)}      # Z 2.19.126.44: a file a ZIP never carries (the chatbot clues, old or new) is never 'deleted' because an older record listed it
     now = stat_fingerprints(project)
-    changed = sorted(name for name in set(now) | set(held) if now.get(name) != held.get(name))
-    return {'cold': False, 'core': (record.get('core'), mine) if record.get('core') != mine else None, 'files': changed}
+    changed = sorted(name for name in now if not same_file(held.get(name), now.get(name), Path(project) / name))
+    gone = sorted(name for name in held if name not in now)
+    copy = last_sent(project, helper)
+    if not copy.present():
+        return {'cold': False, 'core': None, 'files': changed, 'gone': gone, 'base_missing': True}
+    chat_core = copy.core_version()
+    return {'cold': False, 'core': (chat_core, mine) if is_newer_core(chat_core, mine) else None, 'files': changed, 'gone': gone, 'base_missing': False}
+
+
+def base_missing(project, helper=None, address=None):
+    """Z 2.19.126.34: True when the chat was given a ZIP (there is a record of a send) but its LAST_SENT.zip is not there. Cheap: it reads no project file."""
+    return chat_record(project, helper, address) is not None and not last_sent(project, helper).present()
+
+
+def is_newer_core(held, mine):
+    """Z 2.19.126.34: True only when the project's core is NEWER than the one the chat holds (never an offer to go back to an older or the same one). A chat that holds no core, or one that cannot be read
+    as a version, is behind when the project has one. Both unreadable: not newer (nothing is offered on a guess)."""
+    if not mine:
+        return False
+    mine_key = version_key(mine)
+    if not held:
+        return True
+    held_key = version_key(held)
+    if mine_key is None or held_key is None:
+        return held != mine and mine_key is not None
+    return mine_key > held_key
+
+
+def changed_rows(project, helper=None, address=None):
+    """Every file the chat is behind in, from the SAME comparison as the Send ZIP count: [(name inside the ZIP, 'changed' | 'new' | 'deleted')], changed and new first, deleted last."""
+    record = chat_record(project, helper, address)
+    if record is None:
+        return []
+    held = record.get('files', {})
+    behind = chat_behind(project, helper, address)
+    changed, gone = ChangedFiles(behind['files'], in_release_cluster, not helper), ChangedFiles(behind['gone'], in_release_cluster, not helper)      # Z 2.19.126.30: a helper's list never names the release cluster
+    rows = [(name, 'changed' if name in held else 'new') for name in changed.real] + [(name, 'deleted') for name in gone.real]
+    if changed.cluster or gone.cluster:                                            # Z 2.19.126.17: the release cluster is ONE line in View files, never file by file (the bubble says it the same way)
+        rows.append((chatbot_texts()['changed_cluster_line'], 'cluster'))
+    return rows
 
 
 def files_phrase(names):
@@ -1240,48 +2359,374 @@ def files_phrase(names):
     return shown + (f' and {len(names) - FILES_LISTED} more' if len(names) > FILES_LISTED else '')
 
 
-def send_reason(behind):
+HELPERS_KEY = 'helpers'                          # in the computer's own record: the helper chats of this project, in the order they were made
+HELPER_DEFAULT_NAME = 'Chatbot helper'
+PRIMARY_DEFAULT_TAB = 'Main'                     # Z 2.19.103: the main chatbot's own name (its tab reads 'Chatbot Main'); renamed in place like a helper
+PRIMARY_CHAT_NAME = 'Primary'                    # Z 2.19.94: the main chat's fixed name in stamps and chat names (never renamable, never the project's name: it is the same in every project)
+MUTED_FILL = '#c62828'                                  # the fill of the MUTED word beside Pause/Play while Pause has muted the sound (white words on it; Z 2.19.97)
+OPEN_DOT = '#43a047'                                    # the dot in front of an open helper in the right-click Chatbot helpers list (Z 2.19.101)
+RED_X = '#d32f2f'                                       # the one red of the small X in front of a destructive menu item (Delete chatbot, Z 2.19.96)
+HELPER_LIMIT = 8                                       # helper chats at most (each is a web page): two of each of the four chatbots, and the main makes nine (Luis, Z 2.19.108)
+
+
+def helpers(project):
+    """The saved helper chats of the project: [{'id', 'name', 'url', 'color', 'chat': what it holds, 'handoff': its handoff record}], in creation order. Zygote keeps no conversation."""
+    found = load_state(project).get(HELPERS_KEY)
+    return [dict(one) for one in found if isinstance(one, dict) and one.get('id')] if isinstance(found, list) else []
+
+
+def shown_helpers(project):
+    """Z 2.19.123: the saved helpers the person has not hidden: they come back at every start (docked, or in their own window)."""
+    return [one for one in helpers(project) if not one.get('hidden')]
+
+
+def helper_record(project, helper_id):
+    return next((one for one in helpers(project) if one['id'] == helper_id), None)
+
+
+def save_helpers(project, items):
+    state = load_state(project)
+    state[HELPERS_KEY] = items
+    save_state(project, state)
+
+
+def next_helper_name(project):
+    """'Chatbot helper 1', 'Chatbot helper 2', ...: the lowest number no saved helper uses (names are unique, Z 2.19.94)."""
+    used = {one.get('name') for one in helpers(project)}
+    number = 1
+    while f'{HELPER_DEFAULT_NAME} {number}' in used:
+        number += 1
+    return f'{HELPER_DEFAULT_NAME} {number}'
+
+
+def helper_name_taken(project, name, helper_id=None):
+    """True when another saved helper already has this name (case ignored)."""
+    wanted = str(name).strip().casefold()
+    return any(one.get('name', '').strip().casefold() == wanted for one in helpers(project) if one['id'] != helper_id)
+
+
+def add_helper(project, url, color=0, name=None):
+    """A new helper (its own record, no chat address yet: it opens the chatbot's new-chat page). Returns the record. No name given: the next free 'Chatbot helper N'."""
+    one = {'id': uuid.uuid4().hex[:8], 'name': name or next_helper_name(project), 'url': '', 'chatbot': url, 'color': color}
+    save_helpers(project, helpers(project) + [one])
+    return one
+
+
+def update_helper(project, helper_id, **changes):
+    """Change fields of one helper's record (name, url, color, chat, handoff). A helper that is gone changes nothing."""
+    items = helpers(project)
+    for one in items:
+        if one['id'] == helper_id:
+            if 'name' in changes:
+                text = str(changes['name']).strip()
+                if not text:
+                    raise ZygoteError('A helper needs a name.')
+                if helper_name_taken(project, text, helper_id):
+                    raise ZygoteError(f'Not renamed: another helper is already called "{text}". Each helper has its own name.')
+                changes['name'] = text
+            one.update(changes)
+            save_helpers(project, items)
+            return one
+    return None
+
+
+def remove_helper(project, helper_id):
+    """Delete only Zygote's record of the helper (the chat stays on the chatbot's site)."""
+    save_helpers(project, [one for one in helpers(project) if one['id'] != helper_id])
+
+
+def new_chat_address(url):
+    """The address that opens a NEW chat on the chatbot's site (never the current thread): claude.ai/new, chatgpt.com, gemini's app page; any other site opens at its top page."""
+    from urllib.parse import urlparse
+    parts = urlparse(url)
+    root = f'{parts.scheme}://{parts.netloc}'
+    paths = {'claude.ai': '/new', 'gemini.google.com': '/app'}
+    return root + paths.get(parts.netloc, '/')
+
+
+def helper_line(project, helper_id, again=False, behind=None):
+    """What a helper is told when its new chat opens: the Send line, and that this is a full send of the project as it is now, local changes included."""
+    behind = behind if behind is not None else chat_behind(project, helper_id)
+    words = send_words(project, behind, helper_id, again)
+    if behind['cold']:
+        words = words.replace(chatbot_texts()['cold'], chatbot_texts()['cold'] + ' This is the project as it is NOW on this computer (' + (core_version(project) or 'no core') + '), local changes included: not a clean build.')
+    return words
+
+
+def send_flavor(behind, address, state=None):
+    """Z 2.19.124.2: the ONE gate for the word on the push button. A chat with a record is 'push'. A chat with no record is never assumed new on the record alone: the PAGE must say so too
+    (`state` from the page parser: 'new_chat' = a fresh page; 'chat' = a page with messages). 'introduce' = no record and the page is fresh; 'ask' = no record, the page holds a conversation and
+    its address carries an ID (the chat may already know the project: it is asked); 'quiet' = no record and the page cannot be classified, or holds messages with no ID: nothing is guessed."""
+    if not behind['cold']:
+        return 'push'
+    if state == 'new_chat':
+        return 'introduce'
+    if state == 'chat' and is_chat_address(address):
+        return 'ask'
+    return 'quiet'
+
+
+def card_evidence(versions, project_version):
+    """Z 2.19.124.3: what the ZIP cards on the page (this project's own, by name; every version as dotted numbers, read by the page script with separators and case ignored) say about a chat that
+    has no send record. None = no card (nothing is known); 'current' = the newest card is the version the project has (or newer); 'behind' = the newest card is older."""
+    mine = version_key(project_version)
+    keys = [key for key in (version_key(one) for one in (versions or [])) if key is not None]
+    if not keys:
+        return None
+    return 'behind' if mine is not None and max(keys) < mine else 'current'
+
+
+def behind_from_cards(project, versions):
+    """The chat's state when there is no send record but the page shows this project's ZIP cards: the chat has had a ZIP, so it is not cold. {'cold': False, ..., 'card': (newest card, project) or None}."""
+    mine = read_version(project)
+    kind = card_evidence(versions, mine)
+    newest = max(versions, key=lambda one: version_key(one) or ()) if versions else None
+    return {'cold': False, 'core': None, 'files': [], 'gone': [], 'card': (newest, mine) if kind == 'behind' else None}
+
+
+def ask_words(project, helper=None):
+    """The line the Ask ZIP press types: the send line for a cold chat with its introduction part replaced by the question (a chat that knows the project answers with its latest ZIP, one that
+    does not takes this ZIP as a fresh copy)."""
+    texts = chatbot_texts()
+    cold = {'cold': True, 'core': None, 'files': [], 'gone': []}                 # the question is always asked as for a chat with no record
+    return send_words(project, cold, helper).replace(texts['cold'], texts['ask_line'])
+
+
+def anything_changed(behind):
+    """True when the chat is behind in files (new, changed or deleted)."""
+    return bool(behind['files'] or behind.get('gone'))
+
+
+def send_reason(behind, name='this chat'):
     """Why Send ZIP is lit (the hover's extra line and the toast), or None when the chat is in step."""
     if behind['cold']:
-        return 'Nothing is recorded as sent from this computer yet. Press to send your chatbot this project.'
-    if behind['core'] and behind['files']:
+        return 'This chat has not been sent this project yet. Press to send it.'
+    if behind.get('card'):
+        return chatbot_texts()['push_card_reason'].format(theirs=behind['card'][0], mine=behind['card'][1])      # Z 2.19.124.3: the page's own ZIP cards say the chat is behind
+    if behind.get('base_missing'):
+        return chatbot_texts()['base_missing_reason'].format(name=name)                                           # Z 2.19.126.34: the chat was sent something but there is no LAST_SENT.zip
+    if behind['core'] and anything_changed(behind):
         return "Press to update the chat's core and send it your file changes."
     if behind['core']:
         return "Press to update the chat's core."
-    if behind['files']:
+    if anything_changed(behind):
         return 'Press to send the chat your file changes.'
     return None
 
 
-def send_callout(behind):
-    """The words of the Send ZIP bubble while it is yellow: what the button does, then what the chat needs (the core, the number of changed files, or both). '' when the chat is in step."""
-    first = 'This sends your chatbot your working project.'
-    if behind['cold']:
-        return first + ' Nothing is recorded as sent from this computer yet, so the chatbot needs the whole project.'
-    needs = []
-    if behind['core']:
-        needs.append('your latest Zygote core')
-    if behind['files']:
-        count = len(behind['files'])
-        needs.append(f"your {count} changed file{'' if count == 1 else 's'}")
-    if not needs:
-        return ''
-    return first + ' The chatbot needs ' + ' and '.join(needs) + '.'
+BUBBLE_NAMES = 10                                   # the Send ZIP bubble names at most this many files in each group
+NAME_CUT = 36                                       # a longer file name is cut with an ellipsis
 
 
-def send_words(project, behind):
-    """The line Send ZIP types: the bootstrap, then what is new for the chat (a cold start, the core, the changed files, or nothing), then the closing sentence."""
+def short_name(name):
+    """The file's own name (no folders) for the bubble, cut with an ellipsis when it is long."""
+    base = str(name).replace('\\', '/').rsplit('/', 1)[-1]
+    return base if len(base) <= NAME_CUT else base[:NAME_CUT - 1] + '\u2026'
+
+
+def names_lines(names):
+    """Up to BUBBLE_NAMES file names as lines, each indented; a line with an ellipsis when there are more."""
+    lines = ['  ' + short_name(one) for one in names[:BUBBLE_NAMES]]
+    if len(names) > BUBBLE_NAMES:
+        lines.append('  \u2026')
+    return lines
+
+
+SEND_FIRST = 'This sends your chatbot a ZIP of the working project.'
+SEND_CORE_FIRST = 'Push ZIP gives it the current project.'
+SEND_SEE_FILES = 'Right click for options.'
+SEND_LEAD = 'PROJECT AND CHATBOT OUT OF SYNC'                  # Z 2.19.95: the first line of the yellow Send ZIP bubble, in capitals
+
+
+RESOLVER_LOOK_FILE = Path(__file__).resolve().parents[1] / 'data' / 'resolver_look.json'
+RELEASE_CLUSTER_FILE = Path(__file__).resolve().parents[1] / 'data' / 'release_cluster.json'
+
+
+def resolver_look():
+    """Z 2.19.126: the colours of the conflict resolver (light grey and white on the dark window), from data\\resolver_look.json. A missing or damaged file is loud."""
+    try:
+        data = json.loads(RESOLVER_LOOK_FILE.read_text(encoding='utf-8'))
+        return {key: str(data[key]) for key in ('text', 'border', 'ring', 'fill', 'scroll_handle', 'scroll_track', 'splitter', 'button_text', 'button_fill')}
+    except (OSError, ValueError, KeyError) as error:
+        raise ZygoteError(f'The resolver look file {RESOLVER_LOOK_FILE} cannot be read: {error}') from error
+
+
+RESOLVER_LAYOUT_FILE = Path(__file__).resolve().parents[1] / 'data' / 'resolver_layout.json'
+
+
+def resolver_layout():
+    """Z 2.19.126.7: how the resolver opens: the height of the conflicts half as a part of the contributions half (data/resolver_layout.json, key conflicts_to_contributions; one third = 0.3333). Loud when unreadable."""
+    try:
+        ratio = float(json.loads(RESOLVER_LAYOUT_FILE.read_text(encoding='utf-8'))['conflicts_to_contributions'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The resolver layout file {RESOLVER_LAYOUT_FILE} cannot be read: {error}') from error
+    if not 0.05 <= ratio <= 20:
+        raise ZygoteError(f'The resolver layout ratio {ratio} in {RESOLVER_LAYOUT_FILE} is outside 0.05 to 20.')
+    return ratio
+
+
+def resolver_size():
+    """Z 2.19.126.11: the size the resolver opens at (data/resolver_layout.json: open_width, open_height). The dialog keeps it inside the screen. Loud when unreadable."""
+    try:
+        data = json.loads(RESOLVER_LAYOUT_FILE.read_text(encoding='utf-8'))
+        return int(data['open_width']), int(data['open_height'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The resolver size cannot be read ({RESOLVER_LAYOUT_FILE}): {error}') from error
+
+
+def resolver_tree_look():
+    """Z 2.19.126.13: how the resolver's trees look (data/resolver_layout.json): `tints` = two [r, g, b, alpha] colours that alternate by top-level folder, `expanded` = whether the trees open open. Loud when unreadable."""
+    try:
+        data = json.loads(RESOLVER_LAYOUT_FILE.read_text(encoding='utf-8'))
+        tints = [tuple(int(part) for part in one) for one in data['tints']]
+        expanded = data['expanded']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'The resolver tree look cannot be read ({RESOLVER_LAYOUT_FILE}): {error}') from error
+    if len(tints) != 2 or any(len(one) != 4 or any(not 0 <= part <= 255 for part in one) for one in tints) or not isinstance(expanded, bool):
+        raise ZygoteError(f'{RESOLVER_LAYOUT_FILE}: tints must be two [r, g, b, alpha] lists (0 to 255) and expanded true or false.')
+    return tints, expanded
+
+
+DECLINED_KEY = 'declined'
+
+
+def request_signature(project, versions):
+    """What a declined push request was about: Main's version now and the ZIP versions the chat showed (a different one means Main or the helper moved)."""
+    return {'main': read_version(project) or '', 'chat': sorted(str(one) for one in versions or [])}
+
+
+def decline_request(project, helper, versions):
+    """Abort: remember that THIS pair (Main's version, what the chat shows) was declined, so the request does not come back by itself."""
+    update_helper(project, helper, **{DECLINED_KEY: request_signature(project, versions)})
+
+
+def request_declined(project, helper, versions):
+    """True while Main and the chat are still exactly where they were when the person aborted."""
+    saved = (helper_record(project, helper) or {}).get(DECLINED_KEY)
+    return isinstance(saved, dict) and saved == request_signature(project, versions)
+
+
+def forget_declined(project, helper):
+    update_helper(project, helper, **{DECLINED_KEY: None})
+
+
+def helper_branch_version(project, helper, address=None):
+    """Z 2.19.126.17, changed Z 2.19.126.34: the version a helper's branch works from = the version INSIDE its LAST_SENT.zip (the real file, never a note). None when there is no copy."""
+    return last_sent(project, helper).version()
+
+
+def helper_version_lines(name, branch_from, main_on):
+    """The two version lines of the bubbles (push and pull) and of the helper's version bar: ONE text source. Data wording."""
     texts = chatbot_texts()
-    parts = [texts['bootstrap']]
+    return [texts['helper_branch_line'].format(name=name, version=branch_from or 'none'), texts['helper_main_line'].format(version=main_on or '?')]
+
+
+def pull_callout(name, branch_from, main_on):
+    """The Pull bubble of a helper (Z 2.19.126.17), laid out like the push bubble: title in capitals, one blank line, both versions, what pressing does, then the helper's changed files.
+    The chat's card names no files, so the list cannot be known before the ZIP is pulled: the label stands and a line says so."""
+    texts = chatbot_texts()
+    return '\n'.join([texts['helper_get_lead'], ''] + helper_version_lines(name, branch_from, main_on) + [texts['helper_get_line'].format(name=name), texts['helper_changed_files_lead'].format(name=name), texts['helper_get_files_note']])
+
+
+def send_callout(behind, chatbot='this chatbot', helper=False, address=None, state=None, version='', branch_from=None):
+    """The words of the Send ZIP bubble while it is yellow (Z 2.19.90): a cold chat gets the INTRODUCE title (Z 2.19.109, the chatbot's name filled in); else the core first when the chat is behind in it
+    (CORE NEEDS UPDATING, what the chatbot holds and what the project has), what the button does, then the changed files (the number and up to ten names) and the deleted files the same way, and
+    how to see them all. '' when the chat is in step. A helper's bubble (Z 2.19.115) names the push request, which starts the rebase."""
+    texts = chatbot_texts()
+    if behind['cold']:
+        flavor = send_flavor(behind, address, state)
+        if flavor == 'quiet':
+            return ''                                         # Z 2.19.124.2: the page cannot be classified: no light, no bubble (the log line says why)
+        if flavor == 'ask':
+            return texts['ask_callout']                       # Z 2.19.124.1: no record, but the page is a conversation with an ID: the chat may know the project, so it is asked
+        return texts['never_sent'].format(chatbot=chatbot, chatbot_caps=chatbot.upper())      # a chat that was never sent the project is not "out of sync": it has not got it yet
+    gone = behind.get('gone') or []
+    lead = texts['helper_lead'].format(name=chatbot.upper()) if helper else SEND_LEAD          # Z 2.19.126.6: a helper's bubble names the helper
+    if behind.get('card'):
+        return lead + '\n' + chatbot_texts()['push_card_reason'].format(theirs=behind['card'][0], mine=behind['card'][1])
+    if behind.get('base_missing'):
+        return lead + '\n' + texts['base_missing_push_callout'].format(name=chatbot)                              # Z 2.19.126.34
+    if not (behind['core'] or behind['files'] or gone):
+        return ''
+    lines = [lead, SEND_FIRST]
+    if helper:                                                 # the helper's lines: who is out of sync, the versions (what Zygote found), then what pressing does
+        branch_line, main_line = helper_version_lines(chatbot, branch_from or (behind['core'][0] if behind['core'] else version), behind['core'][1] if behind['core'] else version)      # Z 2.19.126.17: title, one blank line, both versions
+        main_is = behind['core'][1] if behind['core'] else version
+        branch_is = branch_from or (behind['core'][0] if behind['core'] else version)
+        lines = [lead, '', branch_line, main_line] + ([] if branch_is == main_is else [texts['push_request_line'].format(name=chatbot)])      # Z 2.19.126.27: both on the same version, nothing to merge in words: the sentence is dropped
+    if behind['core'] and not helper:
+        old, new = behind['core']
+        lines = [texts['core_needs_lead'], '  ' + texts['core_held_line'].format(chatbot=chatbot, old=old or 'none'), '  ' + texts['core_mine_line'].format(new=new), SEND_CORE_FIRST if (behind['files'] or gone) else texts['push_core_only_line']]      # Z 2.19.126.28: core only (no project file changed) says so
+    shown = ChangedFiles(behind['files'], in_release_cluster, not helper)            # Z 2.19.126.30: a helper's Push request names real files only: the release cluster is rebuilt by the merge
+    if behind['files'] and (shown.real or shown.cluster):
+        lines.append(texts['changed_files_lead'])
+        lines.extend(shown.bubble_lines(names_lines, texts['changed_cluster_line']))
+        lines.append(texts['changed_files_total'].format(count=shown.total()))
+    if gone:
+        count = len(gone)
+        lines.append(f"{count} file{'' if count == 1 else 's'} deleted:")
+        lines.extend(names_lines(gone))
+    if behind['files'] or gone:
+        lines.append(SEND_SEE_FILES)
+        if behind['core']:
+            lines.append(texts['core_rides_line'])                               # Z 2.19.126.35: the core rides in the normal push: ONE line at the bottom of the files list says so
+    return '\n'.join(lines)
+
+
+def pins_count(project):
+    """How many open items (pins) OPEN_PINS.md holds: the lines that START a pin ('- ' at the left edge). The indented and continuation lines inside a pin are not counted, and neither
+    are headings and empty lines (Z 2.19.95: before, every non-empty line counted, 798 lines for 514 pins). None when the project has no such file. The count the Send line tells the chat."""
+    path = zpath(project, 'notes', 'OPEN_PINS.md')
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return None
+    return sum(1 for line in lines if line.startswith('- '))
+
+
+def chat_name_words(project, helper=None):
+    """The sentences that ask a chatbot to name its chat '<project> --- <one sentence>' (a helper: '<helper name> --- <project> --- <one sentence>') and to stamp the handoffs it writes."""
+    texts = chatbot_texts()
+    project_name = Path(project).name
+    if helper:
+        mine = (helper_record(project, helper) or {}).get('name', HELPER_DEFAULT_NAME)
+        naming = texts['naming_helper'].replace('{helper}', mine).replace('{project}', project_name)
+        stamp = texts['envelope'].replace('{from}', f'{mine} ({project_name})').replace('{for}', f'{PRIMARY_CHAT_NAME} ({project_name})')
+    else:
+        naming = texts['naming'].replace('{project}', project_name)
+        stamp = texts['envelope'].replace('{from}', f'{PRIMARY_CHAT_NAME} ({project_name})').replace('{for}', '<the project that gets it>')
+    return f'{naming} {stamp}'
+
+
+def bootstrap_words(project):
+    """The first sentences of every line Send ZIP types: the project's own name, never the word Zygote (a chat takes the first name it reads for its own title)."""
+    return chatbot_texts()['bootstrap'].replace('{project}', Path(project).name)
+
+
+def send_words(project, behind, helper=None, again=False):
+    """The line Send ZIP types: the bootstrap, then what is new for the chat (a cold start, the core, the changed files, the deleted files, or nothing), the count of open items in
+    OPEN_PINS.md, then the closing sentence."""
+    texts = chatbot_texts()
+    parts = [bootstrap_words(project), chat_name_words(project, helper)]
+    gone = behind.get('gone') or []
     if behind['cold']:
         parts.append(texts['cold'])
     else:
         if behind['core']:
             parts.append(texts['core'].replace('{core}', behind['core'][1] or '?'))
-        if behind['files']:
-            parts.append(texts['files'].replace('{files}', files_phrase(behind['files'])))
-        if not behind['core'] and not behind['files']:
+        phrase = ChangedFiles(behind['files'], in_release_cluster, not helper).phrase(files_phrase, texts['changed_cluster_words']) if behind['files'] else ''
+        if phrase:
+            parts.append(texts['files'].replace('{files}', phrase))
+        if gone:
+            parts.append(texts['gone'].replace('{gone}', files_phrase(gone)))
+        if not behind['core'] and not behind['files'] and not gone:
             parts.append(texts['same'])
+    if again:
+        parts.append(texts['again'])                      # Z 2.19.123.3: a send the person asked for again says so, so the chat is not confused by a duplicate
+    parts.append(texts['return_rule_helper'].format(tag=helper_tag(project, helper)) if helper else texts['return_rule'])                   # Z 2.19.123.3: how the ZIP must come back (its name, the raised version, PULL REQUEST)
+    count = pins_count(project)
+    if count is not None:
+        parts.append(texts['pins'].replace('{count}', str(count)))
     parts.append(texts['closing'])
     return ' '.join(parts)
 
@@ -1299,7 +2744,7 @@ def package_files(project, include_user, include_credentials, dest=None):
     for folder, dirs, files in os.walk(project):
         here = Path(folder).relative_to(project).as_posix()
         prefix = '' if here == '.' else here + '/'
-        dirs[:] = sorted(d for d in dirs if d != '__pycache__' and not any(under(prefix + d, name) for name in skip))
+        dirs[:] = sorted(d for d in dirs if d != '__pycache__' and not is_profile_folder(prefix + d) and not any(under(prefix + d, name) for name in skip))
         for name in sorted(files):
             path = Path(folder) / name
             if (dest is not None and path.resolve() == dest) or (not prefix and (name.lower().endswith('.lnk') or is_launcher_name(name))):
@@ -1355,6 +2800,11 @@ def minimized_window():
 
 
 CHATBOT_SWITCH = '--chatbot'                       # the command line message "the Chatbot window was open: open it again" (nothing is written to disk)
+USE_ENV_SWITCH = '--use-env'                        # Z 2.19.126.7: the environment of another Zygote (a merged test copy borrows the running one's)
+COLOR_SWITCH = '--color'                            # Z 2.19.126.7: the outer color of one run (a test copy takes its helper's color); runtime only, never saved
+TITLE_SWITCH = '--title'                            # Z 2.19.126.7: the name in the title of one run ("Dude's Zygote"); runtime only
+VERSION_SWITCH = '--version'                        # Z 2.19.126.7: the version in the title of one run (the helper-tagged one); runtime only
+LAUNCH = {'title': '', 'version': ''}               # what the command line said for this run (in memory; set by main.py)
 UPDATED_SWITCH = '--updated'                        # the command line message "this start follows an update"
 
 
@@ -1546,11 +2996,19 @@ def set_window_place(project, window):
 
 
 # ---- Shell tabs (the Console panel: one tab per shell; names and colors are kept per project, the shells themselves never are) ------------
-SHELL_LIMIT = 8
+SHELL_LIMIT = 5                                        # shell tabs open at most; five for now, to be tuned by use (Luis, Z 2.19.94)
+TAB_COLOR_COUNT = 8                                    # the colors chosen in turn (a ninth, black, only by hand); a project saved with more shells than SHELL_LIMIT still opens
 TAB_COLORS = (                                         # (background, text): a pair for each possible shell and one more (black), each readable (contrast >= 4.5)
-    ('#2e7d32', '#ffffff'), ('#1565c0', '#ffffff'), ('#bf360c', '#ffffff'), ('#6a1b9a', '#ffffff'),
-    ('#00695c', '#ffffff'), ('#f9a825', '#000000'), ('#c62828', '#ffffff'), ('#cfd8dc', '#000000'), ('#000000', '#ffffff'))
-TAB_COLOR_NAMES = ('Green', 'Blue', 'Orange', 'Purple', 'Teal', 'Amber', 'Red', 'Grey', 'Black')
+    ('#1b5e20', '#ffffff'), ('#0d2a5c', '#ffffff'), ('#6d1a2e', '#ffffff'), ('#6a1b9a', '#ffffff'),
+    ('#00695c', '#ffffff'), ('#f9a825', '#000000'), ('#c62828', '#ffffff'), ('#cfd8dc', '#000000'), ('#000000', '#ffffff'),
+    ('#bf360c', '#ffffff'), ('#4a148c', '#ffffff'), ('#37474f', '#ffffff'))      # Z 2.19.101: dark orange, dark purple, charcoal after black: the first nine keep their numbers (saved tabs hold numbers)
+BAR_BUTTON_MARGIN = 6                                  # Z 2.19.110: the space left and right of the words of a bar button: about one letter's width at most (theme.py, tool_row.py)
+CHATBAR_GREY = '#d0d0d0'                               # the grey of the chatbot's bar (theme.py) and of the primary chatbot's tab
+CHATBAR_TEXT = '#000000'
+PRIMARY_TAB = 'primary'                                # the tab data of the primary chatbot's tab (shells and helpers carry a color number)
+TAB_COLOR_NAMES = ('Forest green', 'Navy', 'Burgundy', 'Purple', 'Teal', 'Amber', 'Red', 'Grey', 'Black', 'Dark orange', 'Dark purple', 'Charcoal')
+HELPER_COLORS = (0, 1, 2, 3, 4, 9, 10, 8, 11)           # Z 2.19.101: the colors a chatbot helper can have, in the order they are given out: only dark ones (nothing bright), numbers of TAB_COLORS
+CHAT_TAB_LINE = '#9e9e9e'                               # Z 2.19.101: the line under a chatbot tab that is not selected (the theme is dark: a black line vanished)
 
 
 def relative_light(color):
@@ -1570,13 +3028,31 @@ def contrast_ratio(first, second):
 
 def next_tab_color(used):
     """The index of the first color pair no open shell uses (the least used one when all eight are taken; black is only chosen by hand)."""
-    counts = [list(used).count(at) for at in range(SHELL_LIMIT)]
+    counts = [list(used).count(at) for at in range(TAB_COLOR_COUNT)]
     return counts.index(min(counts))
 
 
+def free_tab_colors(palette, taken, own=None):
+    """Z 2.19.101: ONE rule for every color menu (the tab's right-click Color, the Chatbot settings swatch): the colors of `palette` that no OTHER tab of the same kind has, in the palette's order.
+    A color taken by another is not listed (the list is shorter); the tab's own color stays on its list."""
+    return [at for at in palette if at not in taken or at == own]
+
+
+def next_helper_color(used):
+    """The first helper color nobody uses (HELPER_COLORS order); when all are used the least used one. Never a bright color."""
+    counts = [list(used).count(at) for at in HELPER_COLORS]
+    return HELPER_COLORS[counts.index(min(counts))]
+
+
+def check_helper_room(count):
+    """Z 2.19.101: the ONE check of the helper limit, used by every way a helper is made (the primary's New helper chatbot, the plus of Chatbot settings). `count` = helpers there are now."""
+    if count >= HELPER_LIMIT:
+        raise ZygoteError(f'{HELPER_LIMIT} helper chats is the most: hide or delete one first.')
+
+
 def check_shell_tabs(shells):
-    """The saved shell tabs: a list of up to SHELL_LIMIT of {name: text, color: index of a color pair}. Raises ZygoteError for anything else."""
-    if not isinstance(shells, list) or len(shells) > SHELL_LIMIT:
+    """The saved shell tabs: a list of up to TAB_COLOR_COUNT of {name: text, color: index of a color pair}. Raises ZygoteError for anything else."""
+    if not isinstance(shells, list) or len(shells) > TAB_COLOR_COUNT:
         raise ZygoteError(f'The saved shell tabs are wrong: {shells!r}.')
     for shell in shells:
         if not (isinstance(shell, dict) and set(shell) == {'name', 'color'} and isinstance(shell['name'], str) and shell['name'].strip()
@@ -1653,19 +3129,21 @@ def restart_pending():
 
 def running_title():
     """'Zygote Z_2.14.4', and when the disk holds another version: 'Zygote Z_2.14.4 (disk has Z_2.14.5: restart)'."""
+    if LAUNCH['title']:
+        return f"{LAUNCH['title']} {LAUNCH['version']}".strip()                  # Z 2.19.126.7: a test copy names itself ("Dude's Zygote Z_2.19.126.6_Dude.1"), this run only
     return f'Zygote {RUNNING_VERSION}' + (f' (disk has {tool_version()}: restart)' if restart_pending() else '')
 
 
 def window_title(name, version, project):
-    """The window title: the project, then the core THE PROJECT holds (that is what runs when it is run), then what is worth knowing: 'CORE UPDATE AVAILABLE to X' when the
-    installed Zygote is newer than the project's core, or the running Zygote when that is another one."""
+    """The window title: the project, then the Zygote that RUNS this window (always the installed one: a project's core copy is a record that travels in ZIPs, it runs nothing),
+    then, only while the project's core copy is another version, that copy's version and that the next restart updates it. Z 2.19.120: the title used to name the copy as if it ran."""
+    if LAUNCH['title']:
+        return f"{LAUNCH['title']} {LAUNCH['version']}".strip()
     is_zygote = clean_path(project) == clean_path(ZYGOTE_ROOT)
-    own = RUNNING_VERSION if is_zygote else core_version(project)
-    title = f'{name}, version {version or "?"} \u2014 Zygote {own or "none"}'
-    if not is_zygote and own != installed_version():
-        title += f' (CORE UPDATE AVAILABLE to {installed_version()})'
-    elif not is_zygote and own != RUNNING_VERSION:
-        title += f' (running Zygote {RUNNING_VERSION})'
+    title = f'{name}, version {version or "?"} \u2014 Zygote {RUNNING_VERSION}'
+    copy = None if is_zygote else core_version(project)
+    if not is_zygote and copy != RUNNING_VERSION:
+        title += f' (core copy {copy or "none"}: the next restart updates it)'
     if restart_pending():
         title += f' (disk has {tool_version()}: restart)'
     return title
@@ -1678,22 +3156,7 @@ def build_date():
     return lines[0].strip() if lines else '?'
 
 
-def file_manager_program():
-    """The program that shows a folder on this system. The only place that knows which system this is."""
-    if sys.platform == 'win32':
-        return 'explorer.exe'
-    if sys.platform == 'darwin':
-        return 'open'
-    if sys.platform.startswith('linux'):
-        return 'xdg-open'
-    raise ZygoteError(f'No file manager is known for the system {sys.platform}.')
-
-
-def open_folder(folder):
-    """Show a folder in the system's file manager. 1 process per call (the folder button, per press); Zygote does not wait for it."""
-    if not folder or not Path(folder).is_dir():
-        raise ZygoteError('No folder is shown yet. Click a folder first, then press the folder button.')
-    subprocess.Popen([file_manager_program(), os.path.normpath(str(folder))])     # Explorer opens Documents when it is given C:/x/y (forward slashes)
+from functional.os_open import file_manager_program, open_folder   # noqa: E402  Z 2.19.126.26: the one module that opens things in the operating system
 
 
 def show_in_explorer(path):
@@ -1994,72 +3457,13 @@ def read_help(path):
 
 
 # ---- command-line windows (DOCTRINE Part 4, item 6: one process per press of a CLI button) ---------------------------
-CLI_PROGRAMS = {'cmd': 'cmd.exe', 'powershell': 'powershell.exe'}
+from functional.os_open import CLI_PROGRAMS, ERROR_CANCELLED_CODE, cli_admin_parameters, open_cli, quote_for_powershell   # noqa: E402
 
 
-def quote_for_powershell(text):
-    return "'" + text.replace("'", "''") + "'"
+from functional.os_open import file_manager_label, plain_os_error, run_script   # noqa: E402
 
 
-def cli_admin_parameters(kind, folder):
-    """The parameters that make an elevated window start in `folder`."""
-    if kind == 'cmd':
-        return f'/k cd /d "{folder}"'
-    return f'-NoExit -Command "Set-Location -LiteralPath {quote_for_powershell(str(folder))}"'
-
-
-ERROR_CANCELLED_CODE = 5          # what ShellExecute answers when the person presses No in the Windows permission window
-
-
-def open_cli(kind, folder, admin=False):
-    """Open a Command Prompt or PowerShell window in `folder`. One process per call; Zygote does not wait for it.
-    With admin=True Windows asks for permission first (the person can say no).
-    Returns True when the window was started, False when the person said No to the permission window (nothing is wrong then)."""
-    if kind not in CLI_PROGRAMS:
-        raise ZygoteError(f'Unknown command window: {kind}')
-    if not folder or not Path(folder).is_dir():
-        raise ZygoteError('No folder is shown yet. Click a folder first, then open the command window.')
-    if not hasattr(ctypes, 'windll'):
-        raise ZygoteError('Opening a command window needs Windows.')
-    program = CLI_PROGRAMS[kind]
-    if admin:
-        code = ctypes.windll.shell32.ShellExecuteW(None, 'runas', program, cli_admin_parameters(kind, folder), str(folder), 1)
-        if code == ERROR_CANCELLED_CODE:
-            return False
-        if code <= 32:
-            raise ZygoteError(f'{program} was not started as administrator (Windows code {code}).')
-    else:
-        subprocess.Popen([program], cwd=str(folder), creationflags=subprocess.CREATE_NEW_CONSOLE)
-    return True
-
-
-def file_manager_label():
-    """The wording of the menu item that shows a folder in the system's own file manager."""
-    return 'Open in Explorer' if os.name == 'nt' else 'Open in file manager'
-
-
-def plain_os_error(error):
-    """One short sentence for an operating-system error (the long Windows text is not repeated)."""
-    code = getattr(error, 'winerror', None)
-    if code == 225:
-        return 'Windows security stopped it (it looked like a virus). Allow it in Windows Security, or give the project another entry point.'
-    if code == 1155 or code == 1156:
-        return 'Windows has no program for this file type. Give the entry point a runner in Settings > Project settings.'
-    return str(error.strerror or error)
-
-
-def open_path(path):
-    """Hand a file or folder to the system (Windows: its own program or Explorer; elsewhere: xdg-open, the default program or file manager)."""
-    if not hasattr(os, 'startfile'):
-        try:
-            subprocess.Popen(['xdg-open', str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as error:
-            raise ZygoteError(f'{path} was not opened: xdg-open is not available here ({error}).') from error
-        return
-    try:
-        os.startfile(str(path))
-    except OSError as error:
-        raise ZygoteError(f'{Path(path).name} could not be opened: {plain_os_error(error)}') from error
+from functional.os_open import open_path   # noqa: E402
 
 
 def stamp_link(link, target, arguments, start_in, icon=None):
@@ -2253,6 +3657,19 @@ def make_package(project, zip_dest, kind, include_user=False, include_credential
 RINGS_FILE = SYSTEM_ASSETS / 'project-rings.png'    # Zygote's double ring with the middle blanked (data)
 
 
+def ringed_icon_image(project):
+    """The picture of the ringed project icon (the double ring with the project's program icon inside), a QImage: what the window shows in its title bar and the taskbar while a
+    project is open (Z 2.19.95), so a minimized project does not look like the running product. The SAME picture function (launcher_icon.compose) makes the launcher's icon file.
+    Zygote itself (its own folder as the project) has no rings: None."""
+    from functional import launcher_icon as maker
+    if clean_path(project) == clean_path(ZYGOTE_ROOT):
+        return None
+    try:
+        return maker.compose(RINGS_FILE, program_icon_file(project))
+    except ValueError as error:
+        raise ZygoteError(str(error)) from error
+
+
 def launcher_icon(project):
     """The icon file of the project's launcher: the double ring with the project's own program icon inside (empty rings when it has none), made again each
     time into .zygote\\user\\launcher.ico. A project without an icon of its own shows Zygote's in the rings. Zygote itself (the core, not a project) shows its
@@ -2301,6 +3718,7 @@ def make_launcher(project, force=False):
 
 # ---- the project's own copy of Zygote (.zygote\core) -----------------------------------------------------------------------------
 CORE_REL = DOT + '/core'
+CORE_LEGAL_FILES = ('LICENSE', 'NOTICE')           # the core's own licence and credit (Apache 2.0); LICENSE stays word for word, the name and the link are in NOTICE
 
 
 def installed_version():
@@ -2311,6 +3729,27 @@ def core_version(project):
     """The Zygote version copied into the project's .zygote\\core, or None when none was copied."""
     path = clean_path(project) / DOT / 'core' / 'VERSION.txt'
     return path.read_text(encoding='utf-8').strip() if path.is_file() else None
+
+
+def core_number(project):
+    """Z 2.19.113: the ONE place the header's Core number comes from, for every project. A project reads the core copied into its .zygote\\core; Zygote itself IS the core, so it reads its own version.
+    None when a project has no core copy."""
+    if clean_path(project) == ZYGOTE_ROOT:
+        return installed_version()
+    return core_version(project)
+
+
+def refresh_core_at_start(project):
+    """Z 2.19.120: a project that is opened (or restarted) and holds a core copy of another version than the installed Zygote gets the copy refreshed, with no question: the
+    program that runs is the installed one, so there is nothing to choose. The old copy is kept in the core history (update_core does that). Returns (old, new, files) or None
+    when nothing was done: Zygote itself, no .zygote folder, no core copy yet (the "add the Zygote folder" question deals with that one), or the copy is already current."""
+    project = clean_path(project)
+    if project == ZYGOTE_ROOT or not (project / DOT).is_dir():
+        return None
+    old, new = core_version(project), installed_version()
+    if old is None or old == new:
+        return None
+    return old, new, update_core(project)
 
 
 def update_core(project):
@@ -2331,6 +3770,14 @@ def update_core(project):
     if old.exists():
         shutil.rmtree(old)
     fresh.rename(old)
+    for name in CORE_LEGAL_FILES:                                  # Z 2.19.108: the licence and the credit travel with the core, so every ZIP that carries the core carries them
+        if (ZYGOTE_ROOT / name).is_file():
+            shutil.copyfile(ZYGOTE_ROOT / name, core_dir / name)
+    kept = core_dir / 'baseline'                                   # Z 2.19.111: the baseline files (the doctrine among them) are carried IN the core too: an immutable copy, replaced whole each time
+    if kept.exists():
+        shutil.rmtree(kept)
+    if BASELINE.is_dir():
+        shutil.copytree(BASELINE, kept, ignore=shutil.ignore_patterns('__pycache__'))
     (core_dir / 'VERSION.txt').write_text(installed_version() + '\n', encoding='utf-8')
     count = sum(1 for item in old.rglob('*') if item.is_file())
     record_core_event(project, before, installed_version(), f'Core copied ({count} files)' + (f'; the old core is kept as {snapshot}' if snapshot else ''))
@@ -2364,7 +3811,7 @@ def record_core_event(project, old, new, what):
     folder.mkdir(parents=True, exist_ok=True)
     events = load_core_history(project)
     events.append({'when': now().isoformat(timespec='seconds'), 'from': old, 'to': new, 'what': what})
-    (folder / CORE_HISTORY_FILE).write_text(json.dumps(events, indent=2) + '\n', encoding='utf-8')
+    write_json_whole(folder / CORE_HISTORY_FILE, events)
 
 
 CORE_ARCHIVE_PREFIX = 'CORE_HISTORY_ARCHIVE_'
@@ -2389,7 +3836,7 @@ def archive_core_history(project, last_index):
             raise ZygoteError(f'{name} could not be read back: the core history was not changed.')
     count = sum(entry_count(one) for one in packed)
     line = {'when': packed[0]['when'], 'from': None, 'to': None, 'what': f'Archived {count} entries', 'archive': {'zip': name, 'count': count, 'first': packed[0]['when'], 'last': packed[-1]['when']}}
-    (folder / CORE_HISTORY_FILE).write_text(json.dumps([line] + events[last_index + 1:], indent=2) + '\n', encoding='utf-8')
+    write_json_whole(folder / CORE_HISTORY_FILE, [line] + events[last_index + 1:])
     return line
 
 
@@ -2574,6 +4021,25 @@ def icons_dir(project):
     return zpath(clean_path(project), 'assets', 'icons')
 
 
+def icon_into_project(project, path, replace=None):
+    """Z 2.19.126.31: an icon picked with Browse (anywhere on the computer) becomes part of the project: when it is not already in the icons folder (app_tree\\assets\\icons) it is COPIED there under its own name,
+    and the project-relative path (forward slashes) is returned, so the project still works when it is moved. The same file already there is not copied again. A DIFFERENT file of that name there asks `replace(path)` first
+    (never silently replaced): False answers '' and nothing is copied. A path that is not a file raises."""
+    source = Path(path)
+    if not source.is_file():
+        raise ZygoteError(f'The icon {source} is not a file.')
+    folder = icons_dir(project)
+    target = folder / source.name
+    if source.resolve() != target.resolve():
+        if target.exists() and not filecmp.cmp(source, target, shallow=False):
+            if replace is None or not replace(target):
+                return ''
+        if not target.exists() or not filecmp.cmp(source, target, shallow=False):
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    return target.relative_to(clean_path(project)).as_posix()
+
+
 ICON_SET = zpath(ZYGOTE_ROOT, 'assets', 'icons')                   # Zygote's icon set: the program icons (.ico and .svg; the pictures Zygote draws are in SYSTEM_ASSETS) (data: add a file to add an icon)
 
 
@@ -2651,15 +4117,25 @@ def refresh_icons(project, replace=(), add_missing=True):
     return (len(missing) if add_missing else 0), len(chosen)
 
 
-def program_icon(project):
-    """The saved program icon (a .ico inside the project's icons folder) or None. Raises when the saved file is gone: shown, never replaced silently."""
-    rel = load_state(project).get('icon')
+def saved_icon(project, key, what):
+    """The saved icon of this kind (state key `key`: 'icon' for the program, 'file_icon' for the files it opens) or None. Raises when the saved file is gone: shown, never replaced silently."""
+    rel = load_state(project).get(key)
     if not rel:
         return None
     path = clean_path(project) / rel
     if not path.is_file():
-        raise ZygoteError(f'The program icon {rel} is not in the project any more. Choose it again in Settings > Project settings… > Assets.')
+        raise ZygoteError(f'The {what} icon {rel} is not in the project any more. Choose it again in Settings > Project settings… > Assets.')
     return path
+
+
+def program_icon(project):
+    """The saved program icon (a .ico inside the project's icons folder) or None."""
+    return saved_icon(project, 'icon', 'program')
+
+
+def file_icon(project):
+    """Z 2.19.126.12: the saved icon of the files the program opens (a .ico inside the project's icons folder) or None."""
+    return saved_icon(project, 'file_icon', 'file')
 
 
 def program_icon_file(project):
@@ -2724,7 +4200,7 @@ def rename_icon(project, current, target):
     return target.relative_to(clean_path(project)).as_posix()
 
 
-def check_icon(project, text):
+def check_icon(project, text, what='program'):
     """Check a typed or dropped program icon without changing anything: a .ico file. Returns its path, or None for an empty text (no icon)."""
     text = (text or '').strip().strip('"')
     if not text:
@@ -2732,9 +4208,9 @@ def check_icon(project, text):
     path = Path(text)
     path = clean_path(path if path.is_absolute() else clean_path(project) / path)
     if not path.is_file():
-        raise ZygoteError(f'The program icon is not a file: {path}')
+        raise ZygoteError(f'The {what} icon is not a file: {path}')
     if path.suffix.lower() != '.ico':
-        raise ZygoteError(f'The program icon must be a .ico file: {path.name}. Drop a picture (.png, .bmp, .jpg …) on the icon line to make an icon from it.')
+        raise ZygoteError(f'The {what} icon must be a .ico file: {path.name}. Drop a picture (.png, .bmp, .jpg …) on the icon line to make an icon from it.')
     return path
 
 
@@ -2757,16 +4233,26 @@ def icon_relative(project, text):
     return target.relative_to(root).as_posix()
 
 
-def set_program_icon(project, text):
-    """Save the program icon (copying it into the project when it comes from elsewhere). An empty text clears it. Returns the saved relative path."""
+def set_icon(project, key, text):
+    """Save an icon of this kind (copying it into the project when it comes from elsewhere). An empty text clears it. Returns the saved relative path."""
     rel = icon_relative(project, text)
     state = load_state(project)
     if rel:
-        state['icon'] = rel
+        state[key] = rel
     else:
-        state.pop('icon', None)
+        state.pop(key, None)
     save_state(project, state)
     return rel
+
+
+def set_program_icon(project, text):
+    return set_icon(project, 'icon', text)
+
+
+def set_file_icon(project, text):
+    """Z 2.19.126.12: save the icon of the files the program opens. Only a .ico (no picture conversion here); an empty text clears it."""
+    check_icon(project, text, 'file')
+    return set_icon(project, 'file_icon', text)
 
 
 # ---- adopting a plain folder: add the .zygote tree to it ---------------------------------------------------------------
@@ -3084,6 +4570,8 @@ def apply_layout(project, add, remove):
                 if note.is_file():
                     (folder / 'README.md').write_bytes(note.read_bytes())
                 done.append(f'{key}\\ added')
+    for rel in tree_files_missing(project):                 # Z 2.19.110: a project must end with every standard file (DOCTRINE.md, OPEN_PINS.md ...): a missing one is said loudly
+        refused.append(f'{rel} is still missing after the update: it could not be added.')
     return {'done': done, 'refused': refused}
 
 
@@ -3161,7 +4649,6 @@ def save_text_file(project, path, text, bom, newline):
 
 # ---- what Run does: the entry point of the mode (Project settings), else a real RUN.bat, else the settings panel opens -------------------
 RUN_MODES = ('debug', 'runtime')           # a project keeps one run configuration per mode: runner, entry point, command line arguments
-RUNNER_HINTS = {'.py': {'debug': 'ipython -i', 'runtime': 'python'}}     # suggestions put in an EMPTY runner field when an entry file of that type is chosen; nothing is saved by them
 
 
 def check_mode(mode):
@@ -3188,24 +4675,29 @@ def own_entry(project):
     return ZYGOTE_ENTRY if clean_path(project) == ZYGOTE_ROOT else ''
 
 
-ENTRY_NAMES = ('main.py', '__main__.py', 'app.py', 'run.py')
-ENTRY_FOLDERS = ('', 'app', 'app_tree')
+ENTRY_DATA = Path(__file__).resolve().parents[1] / 'data' / 'entry_names.json'            # Z 2.19.126.23: the likely startup files, their folders and the size of the history are DATA, not code
+
+
+def entry_data():
+    """{'names', 'folders', 'history'} of app/data/entry_names.json. Loud when the file is missing or wrong: no list is typed in the code."""
+    try:
+        data = json.loads(Path(ENTRY_DATA).read_text(encoding='utf-8'))
+        names, folders, history = list(data['names']), list(data['folders']), int(data['history'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ZygoteError(f'{ENTRY_DATA} is missing or wrong ({error}). It lists the likely startup files, their folders and the history size.') from error
+    return {'names': names, 'folders': folders, 'history': history}
 
 
 def entry_candidates(project):
     """The files that may be the program's start, for the person to pick from: ENTRY_NAMES at the top of the project and in app and app_tree (never .zygote, deploy, zip
     or an environment). Relative paths with forward slashes. Zygote only lists; nothing is chosen or saved here."""
     root = clean_path(project)
-    return [(folder + '/' if folder else '') + name for folder in ENTRY_FOLDERS for name in ENTRY_NAMES if (root / folder / name).is_file()]
+    data = entry_data()
+    return [(folder + '/' if folder else '') + name for folder in data['folders'] for name in data['names'] if (root / folder / name).is_file()]
 
 
 def run_all(project):
     return {mode: run_settings(project, mode) for mode in RUN_MODES}
-
-
-def runner_hint(entry, mode):
-    """The runner suggested for an entry file ('' when the file type has no suggestion)."""
-    return RUNNER_HINTS.get(Path(entry).suffix.lower(), {}).get(check_mode(mode), '')
 
 
 def entry_relative(project, text):
@@ -3235,6 +4727,69 @@ def set_run_settings(project, mode, runner, entry, args):
         state.pop('entry', None)                                 # the single entry point of Z 2.4 lives in 'runtime' now
     save_state(project, state)
     return saved
+
+
+def run_history(project):
+    """{'entry': [recent entry points], 'args': {'debug': [...], 'runtime': [...]}}, newest first. It lives in THIS computer's file (never in a ZIP, never deployed): only a
+    convenience for trying things. A deployed package carries the current entry point and arguments only."""
+    saved = load_state(project).get('run_history', {})
+    return {'entry': list(saved.get('entry', [])), 'args': {mode: list(saved.get('args', {}).get(mode, [])) for mode in RUN_MODES}}
+
+
+def remember_run(project, entry, args):
+    """Push the entry point (once for both modes) and each mode's arguments ({mode: text}) to the front of their lists: the same text moves up instead of repeating, and the lists
+    keep the last few (entry_names.json: history). Empty texts are not remembered."""
+    size = entry_data()['history']
+    state = load_state(project)
+    saved = state.setdefault('run_history', {})
+    found = [entry] + [word for word in saved.get('entry', []) if word != entry] if entry else list(saved.get('entry', []))
+    saved['entry'] = found[:size]
+    held = saved.setdefault('args', {})
+    for mode in RUN_MODES:
+        text = (args.get(mode) or '').strip()
+        old = list(held.get(mode, []))
+        held[mode] = ([text] + [word for word in old if word != text] if text else old)[:size]
+    save_state(project, state)
+    return run_history(project)
+
+
+def other_mode(mode):
+    return 'runtime' if check_mode(mode) == 'debug' else 'debug'
+
+
+def other_mode_values(project, mode):
+    """What Run could take from the other mode when this mode's field is EMPTY and the other's is filled: {'runner': text, 'args': text} with only those fields. {} when nothing
+    qualifies. Nothing is changed here: Run asks first."""
+    mine, theirs = run_settings(project, mode), run_settings(project, other_mode(mode))
+    return {field: theirs[field] for field in ('runner', 'args') if not mine[field] and theirs[field]}
+
+
+def use_other_mode(project, mode, values):
+    """The person said Yes: put these values (from other_mode_values) into this mode's saved settings; it is theirs from then on. Returns what was saved."""
+    mine = run_settings(project, mode)
+    mine.update({field: values[field] for field in ('runner', 'args') if field in values})
+    return set_run_settings(project, mode, mine['runner'], mine['entry'], mine['args'])
+
+
+OUTPUT_FIELDS = ('runner', 'open_by_association')
+
+
+def output_settings(project):
+    """{'runner': the OUTPUT FILE RUNNER command line ('' = none), 'open_by_association': bool, default False}: what to do with the file the program writes. Saved with the project.
+    A command line entry, an absolute path allowed; there is no special Deploy handling."""
+    saved = load_state(project).get('output', {})
+    return {'runner': str(saved.get('runner', '')).strip(), 'open_by_association': bool(saved.get('open_by_association', False))}
+
+
+def set_output_settings(project, runner, open_by_association):
+    state = load_state(project)
+    saved = {'runner': (runner or '').strip(), 'open_by_association': bool(open_by_association)}
+    if saved['runner'] or saved['open_by_association']:
+        state['output'] = saved
+    else:
+        state.pop('output', None)
+    save_state(project, state)
+    return output_settings(project)
 
 
 def entry_point(project, mode='runtime'):
@@ -3278,7 +4833,7 @@ def split_words(text):
 
 
 def find_runner(project, program):
-    """The file of a runner word: the project's own environment first (.zygote\\env\\Scripts or bin), then the PATH. Raises when it is nowhere."""
+    """The file of a runner word: .zygote\\env\\Scripts or bin, then the PATH. Raises when it is nowhere."""
     for rel in (DOT + '/env/Scripts', DOT + '/env/bin'):
         for name in (program, program + '.exe'):
             candidate = Path(project) / rel / name
@@ -3462,6 +5017,12 @@ def copyright_names(record):
     return ', '.join(name for name, ticked in ((record['developer'], record['developer_copyright']), (record['organization'], record['organization_copyright'])) if ticked and name)
 
 
+def copyright_line(record):
+    """The copyright line of a license record: "\u00a9 2026 Luis R. Lopez, RedHorseVR." ('' when nobody is ticked). The ONE place that spells it (the panel's live line and license_notice)."""
+    names = copyright_names(record)
+    return f'\u00a9 {record["year"] + " " if record["year"] else ""}{names}.' if names else ''
+
+
 def license_notice(project):
     """The one line a project shows (About box, deploy.json): "© 2026 Luis R. Lopez, RedHorseVR. Licensed under MIT (see LICENSE)." A missing part is left out; '' when
     the project has no record or nothing to say."""
@@ -3469,9 +5030,8 @@ def license_notice(project):
     if not record:
         return ''
     parts = []
-    names = copyright_names(record)
-    if names:
-        parts.append(f'\u00a9 {record["year"] + " " if record["year"] else ""}{names}.')
+    if copyright_line(record):
+        parts.append(copyright_line(record))
     if record['type']:
         if record['type'] == 'Custom':
             parts.append(f'License: see {record["file"]}.')
@@ -3613,7 +5173,7 @@ def load_history(project):
 def save_history(project, data):
     path = history_path(project)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+    write_json_whole(path, data)
 
 
 def record_event(project, what, drop=None):
@@ -3882,10 +5442,16 @@ def is_yellow(project, path):
     return bool(rel) and rel not in ('zip', 'downloads') and (under(rel, 'zip') or under(rel, 'downloads')) and Path(path).is_file()
 
 
+def is_log_file(project, path):
+    """A file of the project's logs folder (.zygote/logs): green and deletable (Z 2.19.91), the way the files of zip are yellow and deletable. Never locked, moved or copied (is_working stays False). Its README.md stays."""
+    rel = project_relative(project, path)
+    return bool(rel) and rel.startswith('.zygote/logs/') and rel.count('/') == 2 and not rel.endswith('/README.md') and Path(path).is_file()
+
+
 def can_trash(project, path):
     """What goes to the trash: working items (the app tree's folders and files too, but not the app_tree folder itself) and the files in zip. The project itself and
     the blue (sacred and frozen) items never do."""
-    if is_yellow(project, path):
+    if is_yellow(project, path) or is_log_file(project, path):
         return True
     rel = project_relative(project, path)
     return rel != TREE and is_working(project, path) and not is_sacred(rel)
@@ -3923,8 +5489,11 @@ def can_create_in(project, folder):
 
 
 def can_copy(project, path):
-    """Only what the person works on is copied (the same set that may be thrown away: never the project, .zygote, .git, zip or a launcher)."""
-    return can_trash(project, path)
+    """Z 2.19.113: anything in the project may be COPIED (a copy changes nothing there, and Paste only goes where the person may make things); never the project folder itself, .zygote or .git. Rename and
+    Delete stay with what the person works on (can_trash)."""
+    path = Path(path)
+    rel = project_relative(project, path)
+    return path.exists() and rel not in (None, '') and rel.replace('\\', '/').split('/')[0] not in (DOT, '.git')      # .zygote (credentials, user data) and .git stay closed
 
 
 def blank_bitmap():
@@ -4066,9 +5635,15 @@ def copy_into(project, sources, folder):
     return made
 
 
-def copy_in_from_outside(project, sources, folder):
-    """Things dropped from the desktop or Explorer, copied into the folder in view (a folder where the person works, never .zygote, .git, zip or a blue folder).
-    Each goes under a free name; nothing is replaced and nothing is moved or removed at the source. Returns the new paths."""
+def copy_clashes(sources, folder):
+    """Z 2.19.126.17: the names among the dropped items that already exist in the folder (so ONE dialog can ask about adding and about replacing together)."""
+    return [Path(source).name for source in sources if (Path(folder) / Path(source).name).exists()]
+
+
+def copy_in_from_outside(project, sources, folder, overwrite=False):
+    """Things dropped from the desktop or Explorer, copied into the folder (a folder where the person works, never .zygote, .git, zip or a blue folder). A name that is taken goes under a free name
+    ("a - Copy.txt"); with overwrite=True (Z 2.19.126.17, the person's answer in the one dialog) the item that is there goes to the recycle bin first, so nothing is lost, and the dropped one takes the name.
+    Nothing is moved or removed at the source. Returns the new paths."""
     folder = Path(folder)
     if not can_create_in(project, folder):
         raise ZygoteError(f'Nothing can be copied into {folder.name}: it belongs to Zygote. Open a folder you work in first.')
@@ -4078,7 +5653,11 @@ def copy_in_from_outside(project, sources, folder):
             raise ZygoteError(f'{source.name} is not there any more.')
         if source.is_dir() and (folder == source or source in folder.parents):
             raise ZygoteError(f'A folder cannot be copied into itself: {source.name}.')
-        target = folder / free_name(folder, source.name, copy=(folder / source.name).exists())
+        target = folder / source.name
+        if target.exists() and overwrite and target.resolve() != source.resolve():
+            trash_path(project, target)
+        else:
+            target = folder / free_name(folder, source.name, copy=target.exists())
         if source.is_dir():
             shutil.copytree(source, target)
         else:

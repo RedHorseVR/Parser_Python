@@ -11,7 +11,7 @@ class SplashHold(QObject):
     def __init__(self, splash):
         super().__init__(splash)
         self.splash = splash
-        self.held, self.ready, self.ended, self.begun = False, False, False, False
+        self.held, self.ready, self.ended, self.begun, self.kept = False, False, False, False, False
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.hold_over)
@@ -37,7 +37,13 @@ class SplashHold(QObject):
         self.ready = True
         self.fade_when_ready()
 
+    def keep(self):
+        """Z 2.19.120: a notice is on the splash: it does not fade, a click closes it."""
+        self.kept = True
+
     def fade_when_ready(self):
+        if self.kept:
+            return
         if self.held and self.ready and not self.ended and self.fade.state() != QPropertyAnimation.Running:
             self.fade.start()
 

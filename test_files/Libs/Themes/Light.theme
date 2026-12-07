@@ -1,0 +1,12 @@
+Name=Light
+Background=#e4e4e4
+Line=#1f4e9c
+Text=#111111
+Comment=#ad1457
+Highlight=#ffcc80
+Highlight text=#000000
+Errors=#ff0000
+Program counter=#ffff00
+Simulation error=#00ff00
+Trace=#ffffff
+Breakpoint=#0000ff

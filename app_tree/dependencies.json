@@ -1,17 +1,186 @@
 {
- "project": "Parser_Python",
- "about": "What a deployed Parser_Python needs. Zygote's Deploy reads this file: every entry with kind required is copied and cannot be unticked; every entry with kind optional is offered, unticked. Paths are from the project folder (the one that holds app). type: folder, file, or runtime (not copied: checked on the computer). imports (optional): the module names the program imports from outside its own app folder and outside the Python standard library.",
- "dependencies": [
-  {"name": "Parser program", "type": "folder", "path": "app", "kind": "required", "why": "parse_Python.py and the modules it imports (FlowFile, PyComments, PyToFlow, FlowToPy, RoundTrip)"},
-  {"name": "Version", "type": "file", "path": ".zygote/VERSION.txt", "kind": "required", "why": "the release number"},
-  {"name": "Black", "type": "runtime", "path": "pip package black", "kind": "required", "why": "the parser writes the source in Black's shape before it reads it, and the check compares both sides after Black; without it the parser says so and stops", "imports": ["black"]},
-  {"name": "Sample files", "type": "folder", "path": "test_files", "kind": "optional", "why": "Python files to try the parser on"},
-  {"name": "Tests", "type": "folder", "path": "app_tree/tests", "kind": "optional", "why": "the test suite (RUN_TESTS)"},
-  {"name": "Notes", "type": "folder", "path": "app_tree/notes", "kind": "optional", "why": "release notes and the exporter sync note"},
-  {"name": "Project guides", "type": "file", "path": "START_HERE.md", "kind": "optional", "why": "the hand-over file for a developer"}
- ],
- "never_copied": [
-  ".zygote/user",
-  "any file.py.roundtrip.txt left by a run that was not perfect"
- ]
+  "project": "Parser_Python",
+  "about": "What a deployed Parser_Python needs. Zygote's Deploy reads this file: every entry with kind required is copied and cannot be unticked; every entry with kind optional is offered, unticked. Paths are from the project folder (the one that holds app). type: folder, file, or runtime (not copied: checked on the computer). imports (optional): the module names the program imports from outside its own app folder and outside the Python standard library.",
+  "dependencies": [
+    {
+      "name": "Parser program",
+      "type": "folder",
+      "path": "app",
+      "kind": "required",
+      "why": "parse_Python.py and the modules it imports (FlowFile, PyComments, PyToFlow, FlowToPy, RoundTrip, Needs, Install, Console, OpenFile, Combine, InstallPanel, Stamp, Progress, Detect, Recover)"
+    },
+    {
+      "name": "Version",
+      "type": "file",
+      "path": ".zygote/VERSION.txt",
+      "kind": "required",
+      "why": "the release number"
+    },
+    {
+      "name": "Needs list",
+      "type": "file",
+      "path": "app_tree/dependencies.json",
+      "kind": "required",
+      "why": "this file: the parser reads it to know what is missing (Needs.py), and asks to install it (Install.py; InstallPanel.py is the window when there is no console)"
+    },
+    {
+      "name": "Black",
+      "type": "runtime",
+      "path": "pip package black",
+      "kind": "required",
+      "why": "the parser writes the source in Black's shape before it reads it, and the check compares both sides after Black; without it the parser says so and stops",
+      "imports": [
+        "black"
+      ]
+    },
+    {
+      "name": "Sample files",
+      "type": "folder",
+      "path": "test_files",
+      "kind": "optional",
+      "why": "Python files to try the parser on"
+    },
+    {
+      "name": "Tests",
+      "type": "folder",
+      "path": "app_tree/tests",
+      "kind": "optional",
+      "why": "the test suite (RUN_TESTS)"
+    },
+    {
+      "name": "Notes",
+      "type": "folder",
+      "path": "app_tree/notes",
+      "kind": "optional",
+      "why": "release notes and the exporter sync note"
+    },
+    {
+      "name": "Project guides",
+      "type": "file",
+      "path": "START_HERE.md",
+      "kind": "optional",
+      "why": "the hand-over file for a developer"
+    },
+    {
+      "name": "comtypes",
+      "path": "comtypes",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "comtypes",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/functional/mute.py"
+    },
+    {
+      "name": "nvidia-ml-py",
+      "path": "nvidia-ml-py",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "nvidia-ml-py",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/ai/gpu.py"
+    },
+    {
+      "name": "packaging",
+      "path": "packaging",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "packaging",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/functional/env_check.py"
+    },
+    {
+      "name": "pip",
+      "path": "pip",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "pip",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/functional/env_check.py"
+    },
+    {
+      "name": "psutil",
+      "path": "psutil",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "psutil",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/functional/deploy.py"
+    },
+    {
+      "name": "pycaw",
+      "path": "pycaw",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "pycaw",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/functional/mute.py"
+    },
+    {
+      "name": "PySide6",
+      "path": "PySide6",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "PySide6",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/ai/download.py"
+    },
+    {
+      "name": "pywin32",
+      "path": "pywin32",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "pywin32",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/functional/core.py"
+    },
+    {
+      "name": "shiboken6",
+      "path": "shiboken6",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "shiboken6",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/ui_ux/callout.py"
+    },
+    {
+      "name": "termqt",
+      "path": "termqt",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "termqt",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/terminal/termqt_view.py"
+    },
+    {
+      "name": "tkinterdnd2",
+      "path": "tkinterdnd2",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "tkinterdnd2",
+      "source": "scan",
+      "why": "imported by .zygote/user/trash/7fd44681/Panel.py"
+    },
+    {
+      "name": "vosk",
+      "path": "vosk",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "vosk",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/ui_ux/voice.py"
+    },
+    {
+      "name": "winpty",
+      "path": "winpty",
+      "type": "runtime",
+      "kind": "required",
+      "pip": "winpty",
+      "source": "scan",
+      "why": "imported by .zygote/core/app/terminal/pty_io.py"
+    }
+  ],
+  "never_copied": [
+    ".zygote/user",
+    "any file.py.roundtrip.txt left by a run that was not perfect"
+  ]
 }

@@ -18,6 +18,7 @@ from ai.http import Http
 from ai.ollama import Ollama, PullProgress, Refresh, human_bytes, inventory_rows, load_risks, recommend_model, worker_gpu
 from functional import core
 from ui_ux.image_drop import ImageDrop
+from ui_ux.theme import Theme
 from ui_ux.meters import OTHER, LoadMeter, SegmentBar
 
 TARGET_NAMES = {'local': 'This computer (Ollama)', 'worker': 'LAN GPU worker'}
@@ -549,7 +550,7 @@ class AIWindow(QWidget):
             return
         text = str(data.get('response', ''))
         if recycled:                                        # the new answer goes under the old one, with a banner in another color
-            self.answer.appendHtml(f'<p style="color:#5aa9ff"><b>── {model}, answering "{prompt}" about the text above ──</b></p>')
+            self.answer.appendHtml(f'<p style="color:{Theme.colors()["bright"]}"><b>── {model}, answering "{prompt}" about the text above ──</b></p>')
             self.answer.appendPlainText(text)
         else:
             self.answer.setPlainText(text)

@@ -1,0 +1,26 @@
+Deploy of Parser_Python PARSER_PYTHON_0.9.0: 25 project files copied
+app/Combine.py
+app/Console.py
+app/Detect.py
+app/FlowFile.py
+app/FlowToPy.py
+app/Install.py
+app/InstallPanel.py
+app/Needs.py
+app/OpenFile.py
+app/Progress.py
+app/PyComments.py
+app/PyToFlow.py
+app/README.md
+app/Recover.py
+app/RoundTrip.py
+app/SameProgram.py
+app/Stamp.py
+app/parse_Python.py
+app/extras/_parse_Python.py
+app/extras/parse_Python_comment_route.py
+app/extras/pyCommentParser.py
+app/extras/pyCommentParser.xmind
+.zygote/VERSION.txt
+app_tree/dependencies.json
+LICENSE

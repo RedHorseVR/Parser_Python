@@ -1,0 +1,12 @@
+Name=Rust
+Background=#2b1a12
+Line=#e0803f
+Text=#f4e2d2
+Comment=#e6b84a
+Highlight=#66470e
+Highlight text=#240d03
+Errors=#ff0000
+Program counter=#ffff00
+Simulation error=#00ff00
+Trace=#ffffff
+Breakpoint=#0000ff

@@ -41,6 +41,24 @@ class Splash(QSplashScreen):
         super().showEvent(event)
         self.hold.begin()
 
+    def show_notice(self, text):
+        """Z 2.19.120: a yellow banner on the splash (what was updated), kept until a click: it does not fade."""
+        from PySide6.QtGui import QColor, QFont, QPainter
+        pixmap = self.pixmap().copy()
+        painter = QPainter(pixmap)
+        box = pixmap.rect().adjusted(30, 258, -30, -60)
+        painter.fillRect(box, QColor('#ffd400'))
+        painter.setPen(QColor('#000000'))
+        painter.drawRect(box)
+        font = QFont()
+        font.setPointSize(12)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.drawText(box, Qt.AlignCenter, text)
+        painter.end()
+        self.setPixmap(pixmap)
+        self.hold.keep()
+
     def release(self):
         """The working space is ready: the splash fades away once its hold is over."""
         self.hold.work_done()
@@ -89,12 +107,17 @@ def show_window(window, splash):
     """The window shows at once, behind the splash. The splash waits for the working space only (the project folder in the folder view and
     the project tree); a click on it or 30 seconds end it sooner."""
     window.show()
+    notice = getattr(window, 'core_notice', None)
+    if notice:
+        splash.show_notice(notice)                                # what was updated: the splash stays until it is clicked
     splash.raise_()
     splash.clicked.connect(functools.partial(end_splash, window, splash, 'clicked'))
     if not window.still_loading():
         splash.release()
         return
     window.working_space_ready.connect(splash.release)
+    if notice:
+        return                                                    # the notice is read, then clicked away: no cap
     QTimer.singleShot(SPLASH_CAP_MS, functools.partial(end_splash, window, splash, f'{SPLASH_CAP_MS // 1000} s passed'))
 
 
@@ -124,18 +147,28 @@ def heal_command():
 
 
 def main(argv):
-    problem = bootstrap.stale_reason()
-    if problem:
-        raise RuntimeError(problem)                               # fail loud (crash log + message box): a shortcut skips the bootstrap
     parser = argparse.ArgumentParser(prog='Zygote', description='Floating project window: version, run, commit, drop a build ZIP.')
     parser.add_argument('--project', help='folder of the project to open')
+    parser.add_argument(core.USE_ENV_SWITCH, help='Z 2.19.126.7: run with the environment of this folder (a merged test copy has none of its own); the requirements are still checked')
+    parser.add_argument(core.COLOR_SWITCH, help='Z 2.19.126.7: the outer color of this window for this run only (nothing is saved)')
+    parser.add_argument(core.TITLE_SWITCH, help='Z 2.19.126.7: the name in the title of this window for this run only (nothing is saved)')
+    parser.add_argument(core.VERSION_SWITCH, help='Z 2.19.126.7: the version in the title of this window for this run only (nothing is saved)')
     parser.add_argument(core.UPDATED_SWITCH, action='store_true', help='this start follows an update (the old Zygote passes it on; nothing is written to disk)')
     parser.add_argument(core.CHATBOT_SWITCH, action='store_true', help='the Chatbot window was open before the restart: it opens again (nothing is written to disk)')
     args = parser.parse_args(argv)
+    if args.use_env:
+        bootstrap.borrow(args.use_env)
+    problem = bootstrap.stale_reason()
+    if problem:
+        raise RuntimeError(problem)                               # fail loud (crash log + message box): a shortcut skips the bootstrap
+    core.LAUNCH['title'] = args.title or ''
+    core.LAUNCH['version'] = args.version or ''
     app = QApplication([sys.argv[0]])
     wanted = core.clean_path(args.project) if args.project else BARE
     if InstanceGuard.ask_running(wanted):                     # one window per project (and one bare Zygote): the one that runs is brought to the front
         return 0
+    if args.color:
+        Theme.outer = Theme.check_outer(args.color)            # Z 2.19.126.7: this run only, in memory
     Theme.apply(app)                                          # the look belongs to the project: it is applied when a project is opened
     splash = make_splash()
     splash.show()
@@ -150,11 +183,12 @@ def main(argv):
         window.say(copy)                                      # a test copy next to the real Zygote: said once, in the Log
     if args.project:
         window.guarded(functools.partial(open_then_show, window, splash, args.project))
-        QTimer.singleShot(0, window, functools.partial(window.guarded, window.offer_core_update))      # a project behind the installed Zygote is offered the update, once per start
+        if not core.is_review_run():
+            QTimer.singleShot(0, window, functools.partial(window.guarded, window.offer_core_update))      # a project behind the installed Zygote is offered the update, once per start
     else:
         show_window(window, splash)
         QTimer.singleShot(0, lambda: window.guarded(window.start_here))
-    if args.project and (args.chatbot or reopen_chatbot(args.project)):
+    if args.project and not core.is_review_run() and (args.chatbot or reopen_chatbot(args.project)):
         QTimer.singleShot(0, window, functools.partial(window.guarded, window.open_chatbot))      # a restart that came from a press, or a window that was open when Zygote closed: the chat window comes back
     if args.updated:
         QTimer.singleShot(0, window, functools.partial(window.show_toast, 'Update complete'))      # once, when the window is up

@@ -27,9 +27,10 @@ class ChatbotSetup(QWidget):
     connected = Signal(str, bool)                          # the address that was chosen and kept, and whether the project had no chatbot of that site before
     cancelled = Signal()
 
-    def __init__(self, project):
+    def __init__(self, project, helper=None):
         super().__init__(None)
         self.project = project
+        self.helper = helper                               # None = the primary chat; else a helper's id: it reads the project's chatbots but keeps its choice in its own record
         self.setObjectName('chatsetup')
         self.setAttribute(Qt.WA_StyledBackground, True)
         outer = QVBoxLayout(self)
@@ -75,17 +76,25 @@ class ChatbotSetup(QWidget):
         have = core.chatbots(self.project)
         sites = {urlparse(one['url']).netloc for one in have}
         for one in have:
-            self.combo.addItem(f'{MARK}{core.chatbot_name(one["url"])}   {one["url"]}', one['url'])
+            title = core.chat_title(self.project, one['url'])           # Z 2.19.104: a saved conversation shows its name, not its address
+            self.combo.addItem(f'{MARK}{core.chatbot_name(one["url"])}: {core.short_title(title)}' if title else f'{MARK}{core.chatbot_name(one["url"])}   {one["url"]}', one['url'])
             at = self.combo.count() - 1
             self.combo.setItemData(at, QBrush(HAVE_TEXT[Theme.mode]), Qt.ForegroundRole)
-        for one in found:
-            if urlparse(one['url']).netloc not in sites:
-                self.combo.addItem(f'{one["name"]}   {one["url"]}', one['url'])
+        for one in found:                                               # Z 2.19.104: every chatbot is also offered as a plain new chat, even when the project has a saved conversation on it
+            self.combo.addItem(f'{one["name"]}   {one["url"]}', one['url'])
         self.combo.addItem(OTHER, '')
         names = [self.combo.itemText(at) for at in range(self.combo.count())]
         self.combo.setCurrentIndex(0 if have else next(at for at, text in enumerate(names) if text.startswith(first)))
         self.combo.blockSignals(False)
         self.other.setVisible(self.combo.currentText() == OTHER)
+
+    def preselect(self, url):
+        """The picker opens on the chatbot this panel is using now (the same site), when the list has it."""
+        site = urlparse(url or '').netloc
+        for at in range(self.combo.count()):
+            if site and urlparse(self.combo.itemData(at) or '').netloc == site:
+                self.combo.setCurrentIndex(at)
+                return
 
     def show_picker(self):
         self.picker.show()
@@ -114,10 +123,15 @@ class ChatbotSetup(QWidget):
             url = core.clean_chatbot_url(self.chosen_address())
             if not url:
                 raise core.ZygoteError('Type the chat address first (it starts with https://).')
-            known = urlparse(url).netloc in {urlparse(one['url']).netloc for one in core.chatbots(self.project)}
-            if not known and not self.ask_add(url):
-                return                                     # Cancel: nothing is saved, the picker stays as it was
-            core.add_chosen_chatbot(self.project, url)
+            if self.helper:                                # Z 2.19.96: a helper never writes the project's chatbots (the primary); its choice is its own record
+                before = str((core.helper_record(self.project, self.helper) or {}).get('url', ''))
+                known = bool(before) and urlparse(url).netloc == urlparse(before).netloc
+                core.update_helper(self.project, self.helper, url=url)
+            else:
+                known = urlparse(url).netloc in {urlparse(one['url']).netloc for one in core.chatbots(self.project)}
+                if not known and not self.ask_add(url):
+                    return                                 # Cancel: nothing is saved, the picker stays as it was
+                core.add_chosen_chatbot(self.project, url)
         except core.ZygoteError as error:
             self.heard.emit(str(error))
             return

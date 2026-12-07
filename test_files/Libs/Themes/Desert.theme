@@ -1,0 +1,12 @@
+Name=Desert
+Background=#f4e3c1
+Line=#8d4a1b
+Text=#3b2412
+Comment=#ad1457
+Highlight=#e9a23b
+Highlight text=#2a1600
+Errors=#ff0000
+Program counter=#2b1a12
+Simulation error=#00ff00
+Trace=#fcfcfc
+Breakpoint=#0000ff

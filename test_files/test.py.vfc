@@ -6,10 +6,12 @@ event(from typing import List, Dict, Set, Optional, Tuple, Any);//
 event(from collections import defaultdict);//
 input(class CompleteStructureCommenter:);//
 input(def __init__(self):);//
-set(self.source_lines = []);//
-set(self.result_lines = []);//
-set(self.begin_comments = {});//
-set(self.end_comments = defaultdict(list));//
+;@begininline
+generic(self.source_lines = []);// set
+generic(self.result_lines = []);// set
+generic(self.begin_comments = {});// set
+generic(self.end_comments = defaultdict(list));// set
+;@endinline
 end();//
 input(def add_comments(self, filename: str, output_filename: Optional[str] = None) -> str:);//
 set("""Add structural comments to a Python file.""");//
@@ -20,19 +22,27 @@ bend();//
 set(return self.add_comments_to_string(content, output_filename));//
 end();//
 input(def add_comments_to_string(self, content: str, output_filename: Optional[str] = None) -> str:);//
-set("""Add structural comments to a Python string.""");//
-set(self.source_lines = content.splitlines());//
+;@begininline
+generic("""Add structural comments to a Python string.""");// set
+generic(self.source_lines = content.splitlines());// set
+;@endinline
 branch(try:);//
 path();//
-set(clean_content = re.sub(r"\*([a-zA-Z0-9_]+)\*", r"\1", content));//
-set(tree = ast.parse(clean_content));//
+;@begininline
+generic(clean_content = re.sub(r"\*([a-zA-Z0-9_]+)\*", r"\1", content));// set
+generic(tree = ast.parse(clean_content));// set
+;@endinline
 path(except SyntaxError as e:);//
-set(print(f"Syntax error in input file: {e}"));//
-set(return content);//
+;@begininline
+generic(print(f"Syntax error in input file: {e}"));// set
+generic(return content);// set
+;@endinline
 bend();//
-set(self._collect_comments(tree));//
-set(self._apply_comments());//
-set(modified_content = "\n".join(self.result_lines));//
+;@begininline
+generic(self._collect_comments(tree));// set
+generic(self._apply_comments());// set
+generic(modified_content = "\n".join(self.result_lines));// set
+;@endinline
 branch(if output_filename:);//
 path();//
 branch(with open(output_filename, "w", encoding="utf-8") as f:);//
@@ -48,8 +58,10 @@ branch(if line_idx < 0 or line_idx >= len(self.source_lines):);//
 path();//
 set(return "");//
 bend();//
-set(line = self.source_lines[line_idx]);//
-set(return line[: len(line) - len(line.lstrip())]);//
+;@begininline
+generic(line = self.source_lines[line_idx]);// set
+generic(return line[: len(line) - len(line.lstrip())]);// set
+;@endinline
 end();//
 input(def _collect_comments_for_node(self, node, node_type, begin_comment, end_comment):);//
 set("""Collect begin and end comments for a specific node.""");//
@@ -57,21 +69,27 @@ branch(if not hasattr(node, "lineno") or not hasattr(node, "end_lineno"):);//
 path();//
 set(return);//
 bend();//
-set(start_line = node.lineno - 1);//
-set(end_line = node.end_lineno - 1);//
-set(indent = self._get_indent(start_line));//
+;@begininline
+generic(start_line = node.lineno - 1);// set
+generic(end_line = node.end_lineno - 1);// set
+generic(indent = self._get_indent(start_line));// set
+;@endinline
 branch(if start_line not in self.begin_comments:);//
 path();//
 set(self.begin_comments[start_line] = []);//
 bend();//
-set(self.begin_comments[start_line].append(begin_comment));//
-set(self.end_comments[end_line].append((end_comment, indent, start_line)));//
+;@begininline
+generic(self.begin_comments[start_line].append(begin_comment));// set
+generic(self.end_comments[end_line].append((end_comment, indent, start_line)));// set
+;@endinline
 end();//
 input(def _collect_comments(self, tree):);//
-set("""First pass: collect all the begin/end comments.""");//
-set(self.begin_comments = {});//
-set(self.end_comments = defaultdict(list));//
-set(parent_map = {});//
+;@begininline
+generic("""First pass: collect all the begin/end comments.""");// set
+generic(self.begin_comments = {});// set
+generic(self.end_comments = defaultdict(list));// set
+generic(parent_map = {});// set
+;@endinline
 loop(for parent in ast.walk(tree):);//
 loop(for child in ast.iter_child_nodes(parent):);//
 set(parent_map[child] = parent);//
@@ -131,14 +149,18 @@ loop(for match in re.finditer(r"'[^'\\]*(?:\\.[^'\\]*)*'", line):);//
 set(str_positions.append((match.start(), match.end())));//
 lend();//
 loop(for match in re.finditer(re.escape(comment_tag), line):);//
-set(tag_start = match.start());//
-set(tag_end = match.end());//
-set(inside_string = False);//
+;@begininline
+generic(tag_start = match.start());// set
+generic(tag_end = match.end());// set
+generic(inside_string = False);// set
+;@endinline
 loop(for str_start, str_end in str_positions:);//
 branch(if str_start <= tag_start and tag_end <= str_end:);//
 path();//
-set(inside_string = True);//
-set(break);//
+;@begininline
+generic(inside_string = True);// set
+generic(break);// set
+;@endinline
 bend();//
 lend();//
 branch(if not inside_string:);//
@@ -149,8 +171,10 @@ lend();//
 set(return False);//
 end();//
 input(def _apply_comments(self):);//
-set("""Second pass: apply the comments to the source lines.""");//
-set(self.result_lines = []);//
+;@begininline
+generic("""Second pass: apply the comments to the source lines.""");// set
+generic(self.result_lines = []);// set
+;@endinline
 loop(for i, line in enumerate(self.source_lines):);//
 branch(if i in self.begin_comments:);//
 path();//
@@ -160,19 +184,25 @@ path();//
 set(should_skip = any( self._should_skip_comment(line, comment) for comment in begin_comments ));//
 branch(if should_skip:);//
 path();//
-set(comment_pos = line.find("#"));//
-set(code_part = line[:comment_pos].rstrip());//
-set(existing_comment = line[comment_pos:]);//
-set(begin_comment_str = " ".join(begin_comments));//
-set(modified = f"{code_part} {begin_comment_str} {existing_comment}");//
-set(self.result_lines.append(modified));//
+;@begininline
+generic(comment_pos = line.find("#"));// set
+generic(code_part = line[:comment_pos].rstrip());// set
+generic(existing_comment = line[comment_pos:]);// set
+generic(begin_comment_str = " ".join(begin_comments));// set
+generic(modified = f"{code_part} {begin_comment_str} {existing_comment}");// set
+generic(self.result_lines.append(modified));// set
+;@endinline
 path(else:);//
-set(begin_comment_str = " ".join(begin_comments));//
-set(self.result_lines.append(f"{line} {begin_comment_str}"));//
+;@begininline
+generic(begin_comment_str = " ".join(begin_comments));// set
+generic(self.result_lines.append(f"{line} {begin_comment_str}"));// set
+;@endinline
 bend();//
 path(else:);//
-set(begin_comment_str = " ".join(begin_comments));//
-set(self.result_lines.append(f"{line} {begin_comment_str}"));//
+;@begininline
+generic(begin_comment_str = " ".join(begin_comments));// set
+generic(self.result_lines.append(f"{line} {begin_comment_str}"));// set
+;@endinline
 bend();//
 path(else:);//
 set(self.result_lines.append(line));//
@@ -284,49 +314,63 @@ bend();//
 set(return "set");//
 end();//
 input(def replace_string_literals(input_string):);//
-set(result = re.sub(r'(["\'])(.*?)(\1)', "0", input_string));//
-set(return result);//
+;@begininline
+generic(result = re.sub(r'(["\'])(.*?)(\1)', "0", input_string));// set
+generic(return result);// set
+;@endinline
 end();//
 input(def split_on_comment(input_string):);//
 set(match = re.search(r'(?<!")#.*$', temp_str));//
 branch(if match:);//
 path();//
-set(s1 = input_string.strip());//
-set(s2 = match.strip());//
+;@begininline
+generic(s1 = input_string.strip());// set
+generic(s2 = match.strip());// set
+;@endinline
 path(else:);//
 set(s1, s2 = input_string.strip(), "");//
 bend();//
 set(return (s1, s2));//
 end();//
 input(def split_string(input_string):);//
-set(temp_str = replace_string_literals(input_string));//
-set(parts = temp_str.split("#", 1));//  Split at the first occurrence of '#'
-set(s1 = input_string.strip());//
+;@begininline
+generic(temp_str = replace_string_literals(input_string));// set
+generic(parts = temp_str.split("#", 1));// set  Split at the first occurrence of '#'
+generic(s1 = input_string.strip());// set
+;@endinline
 branch(if len(parts) > 1:);//
 path();//
-set(s2 = parts[1]);//
-set(s1 = s1.replace("#" + s2, ""));//
+;@begininline
+generic(s2 = parts[1]);// set
+generic(s1 = s1.replace("#" + s2, ""));// set
+;@endinline
 path(else:);//
 set(s2 = "");//
 bend();//
 set(return (s1, s2));//
 end();//
 input(def generate_VFC(input_string):);//
-set(strings = input_string.split("\n"));//
-set(VFC = "");//
+;@begininline
+generic(strings = input_string.split("\n"));// set
+generic(VFC = "");// set
+;@endinline
 loop(for string in strings:);//
 branch(if not string.strip():);//
 path();//
 set(continue);//
 bend();//
-set(code, comment = split_string(string));//
-set(code = code.strip());//
+;@begininline
+generic(code, comment = split_string(string));// set
+generic(code = code.strip());// set
+;@endinline
 branch(if is_path(code):);//
 path();//
 set(VFC += f"path({code}){VFCSEPERATOR} {comment}\n");//
 path(else:);//
-set(type = get_VFC_type(comment));//
-set(VFC += f"{type}({code}){VFCSEPERATOR} {comment}\n");//
+;@begininline
+generic(type = get_VFC_type(comment));// set
+generic(VFC += f"{type}({code}){VFCSEPERATOR} {comment}\n");// set
+;@endinline
 branch(if type == "branch":);//
 path();//
 set(VFC += f"path(){VFCSEPERATOR}\n");//
@@ -337,13 +381,15 @@ set(return VFC);//
 end();//
 input(def main():);//
 event(import argparse);//
-set(parser = argparse.ArgumentParser(description="Add structure comments to Python code"));//
-set(parser.add_argument("input_file", help="Input Python file"));//
-set(parser.add_argument("-o", "--output", help="Output file (default: stdout)"));//
-set(args = parser.parse_args());//
-set(commenter = CompleteStructureCommenter());//
-set(modified_code = commenter.add_comments(args.input_file, args.output));//
-set(VFC = generate_VFC(modified_code));//
+;@begininline
+generic(parser = argparse.ArgumentParser(description="Add structure comments to Python code"));// set
+generic(parser.add_argument("input_file", help="Input Python file"));// set
+generic(parser.add_argument("-o", "--output", help="Output file (default: stdout)"));// set
+generic(args = parser.parse_args());// set
+generic(commenter = CompleteStructureCommenter());// set
+generic(modified_code = commenter.add_comments(args.input_file, args.output));// set
+generic(VFC = generate_VFC(modified_code));// set
+;@endinline
 branch(with open(args.input_file + ".vfc", "w") as VFC_output:);//
 path();//
 set(VFC_output.write(VFC));//

@@ -205,7 +205,22 @@ class Tint:
         """True for a locked file or folder, and for what is inside a locked folder."""
         return bool(self.held) and self.project_root is not None and bool(core.held_covering(self.held, core.project_relative(self.project_root, path)))
 
+    def chat_id(self, path, is_dir=None):
+        """The chat a folder belongs to when it is downloads\\<company>\\<chat id> (Z 2.19.115), else None. The disk is asked only for a path of that shape."""
+        if self.project_root is None:
+            return None
+        try:
+            parts = Path(path).relative_to(self.project_root).parts
+        except ValueError:
+            return None
+        if len(parts) != 3 or parts[0] != 'downloads':
+            return None
+        return parts[2] if (Path(path).is_dir() if is_dir is None else is_dir) else None
+
     def shown_name(self, path, name):
+        chat = self.chat_id(path)
+        if chat is not None:
+            return core.chat_label(self.project_root, chat)            # the chat's name on its folder: the id never shows in Zygote
         return LOCK_MARK + name if self.is_held(path) else name
 
     def set_held(self, held):
@@ -242,6 +257,13 @@ class Tint:
         return self.project_root is not None and core.folder_picture(self.project_root, path) is not None
 
     def tinted(self, path, is_dir, role, value):
+        chat = self.chat_id(path, is_dir)
+        color = None if chat is None else core.chat_color(self.project_root, chat)
+        if color is not None:                                  # Z 2.19.115: a chat's folder wears the chat's color (its name in that color, the folder picture turned to its hue when it has one)
+            if role == Qt.ForegroundRole:
+                return QBrush(QColor(Theme.readable_on_base(color)))          # Z 2.19.126.29: the name is read on the window's base (a dark navy chat color was unreadable on the dark theme); the picture keeps the chat's own hue
+            if role == Qt.DecorationRole and isinstance(value, QIcon) and QColor(color).hue() >= 0 and QColor(color).saturation() > 40:
+                return FolderTint.icon(value, QColor(color).hue())
         if self.is_app_tree_path(path):
             if role == Qt.ForegroundRole:
                 return QBrush(QColor(Theme.WORK_TEXT))

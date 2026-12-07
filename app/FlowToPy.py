@@ -4,12 +4,17 @@ When the parsers share a library this module moves into it, as it is.
 	input / loop / branch     its line, then what is inside one level in; its closer (end, lend, bend) writes nothing
 	path                      an empty path writes nothing; `else:`, `elif x:`, `except E:` stand level with the branch or loop; a `case` stands one level in from `match`
 	generic                   the line exactly as it is (the lines of a string over several lines)
-	any other row             its text, then two spaces and # and its comment; a row with no text is a comment line, or an empty line."""
+	any other row             its text, then two spaces and # and its comment; a row with no text is a comment line, or an empty line.
+	inline box                the rows between ;@begininline and ;@endinline are generic rows (the --combine pass writes them so): the first word of a row's comment is the kind it had, and the rest is its own comment. The export writes each as the row it was."""
 
-from FlowFile import BEGIN_VAR, END_VAR, NOTE, FlowError
+from FlowFile import BEGIN_INLINE, BEGIN_VAR, KINDS, NOTE, Row, FlowError
 
 CLOSERS = {"end": "input", "bend": "branch", "lend": "loop"}
 OPENERS = ("input", "loop", "branch")
+COMPOUND = OPENERS + tuple(CLOSERS) + ("path",)  #   rows that open, close or divide what is inside them
+LINEAR = tuple(
+    kind for kind in KINDS if kind not in COMPOUND and kind != "generic"
+)  #   the rows that run straight through: nothing inside them (derived, never typed)
 INDENT = "    "
 
 
@@ -21,6 +26,7 @@ class Exporter:
         )  #   [kind, depth of the line that opened it, 1 for a match (its cases are one level in)]
         self.depth = 0  #   the depth of the lines being written
         self.box = False  #   inside a begin and end mark: the generic rows are code, indented from where the box stands
+        self.inline = False  #   inside an inline box: a generic row's comment starts with the kind it had
 
     def run(self, rows):
         for number, row in enumerate(rows, 1):
@@ -31,7 +37,8 @@ class Exporter:
 
     def one(self, number, row):
         if row.kind == NOTE:
-            self.box = row.text == BEGIN_VAR
+            self.box = row.text in (BEGIN_VAR, BEGIN_INLINE)
+            self.inline = row.text == BEGIN_INLINE
         elif row.kind in OPENERS:
             self.put(self.depth, row)
             self.stack.append([row.kind, self.depth, 1 if self.is_match(row) else 0])
@@ -60,8 +67,18 @@ class Exporter:
             raise FlowError("row %d: %s closes nothing" % (number, row.kind))
         self.depth = self.stack.pop()[1]
 
+    @staticmethod
+    def was(row):
+        """The row an inline box's generic row stands for (kind from the first word of its comment); None when the comment does not start with a linear kind."""
+        word = (row.comment or "").split(" ", 1)[0]
+        if word not in LINEAR:
+            return None
+        return Row(word, row.text, None if row.comment == word else row.comment[len(word) + 1 :])
+
     def put(self, depth, row):
-        if row.kind == "generic" and self.box:
+        if row.kind == "generic" and self.inline and self.was(row) is not None:
+            self.put(depth, self.was(row))
+        elif row.kind == "generic" and self.box:
             level = len(row.text) - len(row.text.lstrip("\t"))  #   a tab in front of a row of a box is one level
             self.lines.append(INDENT * (depth + level) + row.text[level:] if row.text.strip() else "")
         elif row.kind == "generic":

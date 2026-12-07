@@ -23,8 +23,9 @@ MATCH = getattr(ast, "Match", None)
 
 
 class Walker:
-    def __init__(self, scan):
+    def __init__(self, scan, progress=None):
         self.scan = scan
+        self.progress = progress  #   Progress.py: told the line of each statement as it is written (None: nobody is told)
         self.rows = []
         self.pending = sorted(
             scan.standalone
@@ -65,6 +66,8 @@ class Walker:
         """The statements of a body, with the comments between them. `after` is the first line that is not in this body (None: the end of the file)."""
         col = self.scan.char_col(body[0].lineno, body[0].col_offset)
         for index, node in enumerate(body):
+            if self.progress is not None:
+                self.progress.reach(self.first_line(node))
             self.comments_before(self.first_line(node))
             following = self.first_line(body[index + 1]) if index + 1 < len(body) else after
             self.statement(node, following)

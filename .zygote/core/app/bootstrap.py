@@ -23,6 +23,17 @@ REQUIREMENTS = ROOT / '.zygote' / 'config' / 'requirements.txt'
 RECORD = ENV / 'INSTALLED.json'
 
 
+def borrow(path):
+    """Z 2.19.126.7: use the environment of another Zygote (the one that started this copy) instead of this folder's own. Only the place changes: the checks of stale_reason() still run against THIS
+    folder's requirements.txt, so a changed requirement fails loud. A folder that is not an environment is a loud error."""
+    global ENV, RECORD
+    chosen = Path(path)
+    if not chosen.is_dir():
+        raise RuntimeError(f'--use-env {path}: that folder does not exist.')
+    ENV = chosen
+    RECORD = chosen / 'INSTALLED.json'
+
+
 def env_moved_reason():
     """None when the environment's Python exists and the Python it was made from is still on this computer; else the plain reason it cannot be used
     (an environment copied from another computer names the Python of that computer). A folder that was only moved or renamed keeps its environment:
@@ -44,7 +55,7 @@ def env_python():
 
 def fix_hint():
     """What to do about a missing or old environment: a deployed folder builds it from its start file; the development folder from RUN.bat."""
-    return 'Start it with start.bat (or the shortcut) in this folder: that builds the environment.' if DEPLOYED else 'Run app_tree\\bat\\RUN.bat once.'
+    return 'Start it with its launcher (the program name in capitals, .bat on Windows) or the shortcut in this folder: that builds the environment.' if DEPLOYED else 'Run app_tree\\bat\\RUN.bat once.'
 
 
 def stale_reason():

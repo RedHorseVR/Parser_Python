@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from functional import core
 
@@ -26,6 +27,7 @@ class VoiceCommands:
         self.confirm_words = [words_of(word) for word in data['confirm_words']]
         self.stop_words = [words_of(word) for word in self.commands['stop']['words']]
         self.wake_words = [words_of(word) for word in data['wake_words']]
+        self.dialog_words = [words_of(word) for word in data.get('dialog_words', [])]          # Z 2.19.90: the words of dialog buttons the recognizer must know (it only returns what is in its grammar)
 
     @classmethod
     def load(cls):
@@ -69,7 +71,8 @@ class VoiceCommands:
     def grammar(self):
         """Every sentence the recognizer may return: the wake phrase followed by each command phrase, and the confirm words alone; anything else it hears is '[unk]' and is dropped."""
         phrases = [f'{wake} {words_of(phrase)}' for wake in self.wake_words for spec in self.commands.values() for phrase in spec['words']]
-        return sorted(set(phrases + list(self.wake_words) + self.confirm_words + ['[unk]']))
+        spoken = [f'{wake} {word}' for wake in self.wake_words for word in self.dialog_words]
+        return sorted(set(phrases + spoken + list(self.wake_words) + self.confirm_words + ['[unk]']))
 
     def confirms(self, said):
         return self.has(said, self.confirm_words)
@@ -90,11 +93,38 @@ class VoiceCommands:
         return (not auto_install) if rule == 'unless_auto_install' else bool(rule)
 
 
-class Conversation:
-    """`do(name)` carries a command out; `ask(name)` shows the question (a pop-up with Confirm) ; `closed()` takes the question away; `auto_install()` says whether Auto install is ticked."""
+class DialogVoice:
+    """Spoken presses of the buttons of the dialog that is open (Z 2.19.90): ONE function for every dialog of Zygote. "Hey Zygote, cancel" presses the button of the open dialog whose
+    words are "cancel". The dialog is whatever Qt says is the open one (a modal dialog, or the active dialog window); its buttons are read from it now (nothing is listed in the code).
+    Only push buttons: a check box is not pressed by voice (not now). When two buttons carry the same words nothing is pressed."""
 
-    def __init__(self, commands, do, ask, closed, auto_install):
+    @staticmethod
+    def open_dialog():
+        widget = QApplication.activeModalWidget()
+        if widget is None:
+            widget = QApplication.activeWindow()
+        return widget if isinstance(widget, QDialog) else None
+
+    @staticmethod
+    def buttons(dialog):
+        """The push buttons the person could press now: shown, enabled, with words."""
+        return [button for button in dialog.findChildren(QPushButton) if button.isVisible() and button.isEnabled() and words_of(button.text())]
+
+    @classmethod
+    def match(cls, dialog, said):
+        """The buttons of the dialog whose whole words are what was said (after the wake phrase)."""
+        wanted = words_of(said)
+        return [button for button in cls.buttons(dialog) if words_of(button.text()) == wanted]
+
+
+class Conversation:
+    """`do(name)` carries a command out; `ask(name)` shows the question (a pop-up with Confirm) ; `closed()` takes the question away; `auto_install()` says whether Auto install is ticked.
+    `dialog(said)` (Z 2.19.90) is asked first when no question of ours waits: it presses a button of the open dialog when the words are that button's, and says what it did ('pressed', 'ambiguous'
+    or None when no dialog button was meant)."""
+
+    def __init__(self, commands, do, ask, closed, auto_install, dialog=None):
         self.commands, self.do, self.ask, self.closed, self.auto_install = commands, do, ask, closed, auto_install
+        self.dialog = dialog or (lambda said: None)
         self.pending = None
 
     def is_waiting(self):
@@ -109,6 +139,9 @@ class Conversation:
                 self.drop()
                 return 'dropped'
             return 'ignored'                                   # "okay" and anything else is not an answer
+        result = self.dialog(said)
+        if result is not None:
+            return result                                     # the words were a button of the open dialog
         name = self.commands.command_in(said)
         if name is None:
             return 'ignored'

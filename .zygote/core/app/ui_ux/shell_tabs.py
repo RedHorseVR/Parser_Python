@@ -4,17 +4,19 @@ renames a tab in place, and the tab widget that holds them. No process is starte
 import functools
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QPainter, QPen
-from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QCursor, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget
 
 from functional import core
 from ui_ux.tool_row import ToolRow
 
-PLUS = 'plus'                                                      # the tab data of the "+" tab that makes the next shell
+FRAME_WIDTH = 8                                                    # the border of a torn-off helper window (pixels): like the one around the main window, about 8-9 as seen (Z 2.19.94)
+
 
 
 class RenameEdit(QLineEdit):
-    """The box over a tab's name: Enter or leaving it keeps the new name, Escape cancels."""
+    """The box over a tab's name: Enter or leaving it keeps the new name, Escape cancels. Z 2.19.107: a click ANYWHERE outside the box (empty toolbar space too, which takes no focus) leaves it:
+    while the box is shown the application hands it every mouse press (an event, no timer)."""
     accepted_text = Signal(str)
     cancelled = Signal()
 
@@ -22,10 +24,22 @@ class RenameEdit(QLineEdit):
         super().__init__(parent)
         self.done = False
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.MouseButtonPress and not self.done:
+            point = event.globalPosition().toPoint() if hasattr(event, 'globalPosition') else None
+            if point is not None and not self.rect().contains(self.mapFromGlobal(point)):
+                self.finish(True)
+        return False
+
     def finish(self, keep):
         if self.done:
             return
         self.done = True
+        QApplication.instance().removeEventFilter(self)
         if keep and self.text().strip():
             self.accepted_text.emit(self.text().strip())
         else:
@@ -46,7 +60,7 @@ class RenameEdit(QLineEdit):
 
 class ShellTabBar(QTabBar):
     """A tab bar whose shell tabs show their color pair (background and text chosen together, so the name always reads). A tab's data is the
-    index of its color pair (a whole number), PLUS for the "+" tab, nothing for Log and Console."""
+    index of its color pair (a whole number), nothing for Log and Console."""
     rename_wanted = Signal(int)                                    # a click on the name of the tab that was already the shown one
     menu_wanted = Signal(int, QPoint)                              # right-click on a shell tab (index, where on screen)
     tear_wanted = Signal(int, QPoint)                              # a shell tab was dragged off the bar (index, where on screen)
@@ -65,9 +79,12 @@ class ShellTabBar(QTabBar):
         data = self.tabData(index)
         return isinstance(data, int) and not isinstance(data, bool)
 
+    def is_renamable(self, index):
+        return self.is_shell(index) or self.tabData(index) == core.PRIMARY_TAB          # Z 2.19.103: the main chatbot's tab keeps its colour but its name is edited in place
+
     def mousePressEvent(self, event):
         index = self.tabAt(event.position().toPoint())
-        self.press = index if (event.button() == Qt.LeftButton and index == self.currentIndex() and self.is_shell(index)) else None
+        self.press = index if (event.button() == Qt.LeftButton and index == self.currentIndex() and self.is_renamable(index)) else None
         self.dragging = index if (event.button() == Qt.LeftButton and self.is_shell(index)) else None
         super().mousePressEvent(event)
 
@@ -102,21 +119,51 @@ class ShellTabBar(QTabBar):
         if self.is_shell(index):
             self.menu_wanted.emit(index, event.globalPos())
 
+    def is_helper(self, index):
+        """A colored tab whose page is not a shell: a chatbot helper."""
+        tabs = self.parent()
+        return self.is_shell(index) and tabs is not None and hasattr(tabs, 'widget') and not isinstance(tabs.widget(index), ShellPage)
+
+    TEXT_LEFT = 8                                                  # where a painted tab name starts, from the tab's left edge (see paintEvent)
+    TEXT_RIGHT = 24                                                # the room kept at the right for the tab's X
+
+    def painted(self, index):
+        """A tab whose look is painted here (primary chatbot, shell, helper): its name is drawn bold."""
+        return self.tabData(index) == core.PRIMARY_TAB or self.is_shell(index)
+
+    def painted_font(self):
+        font = self.font()
+        font.setBold(True)
+        return font
+
+    def tabSizeHint(self, index):
+        """Z 2.19.96: a painted tab is as wide as its BOLD name plus the two margins it is painted with. The style sheet sized it for plain text, so the first letter of the bold
+        name ("Chatbot") was cut."""
+        size = super().tabSizeHint(index)
+        if self.painted(index):
+            wanted = QFontMetrics(self.painted_font()).horizontalAdvance(self.tabText(index)) + self.TEXT_LEFT + self.TEXT_RIGHT + 2
+            size.setWidth(max(size.width(), wanted))
+        return size
+
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
         for index in range(self.count()):
-            if not self.is_shell(index):
+            if self.tabData(index) == core.PRIMARY_TAB:            # Z 2.19.95: the primary chatbot's tab: the grey of the chatbot bar, the same underline when selected
+                back, text = core.CHATBAR_GREY, core.CHATBAR_TEXT
+            elif self.is_shell(index):
+                back, text = core.TAB_COLORS[self.tabData(index)]
+            else:
                 continue
-            back, text = core.TAB_COLORS[self.tabData(index)]
             rect = self.tabRect(index).adjusted(1, 1, -1, 0)
             painter.fillRect(rect, QColor(back))
             painter.setPen(QColor(text))
-            font = painter.font()
-            font.setBold(True)                                     # bold everywhere: plain text was hard to read on some colors
-            painter.setFont(font)
-            painter.drawText(rect.adjusted(8, 0, -24, 0), int(Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine), self.tabText(index))
-            if index == self.currentIndex():
+            painter.setFont(self.painted_font())                   # bold everywhere: plain text was hard to read on some colors
+            painter.drawText(rect.adjusted(self.TEXT_LEFT, 0, -self.TEXT_RIGHT, 0), int(Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine), self.tabText(index))
+            primary = self.tabData(index) == core.PRIMARY_TAB or self.is_helper(index)
+            if primary and index != self.currentIndex():           # Z 2.19.97, 2.19.100: every chatbot tab (the primary and the helpers): no line while it is selected, a grey line while it is not (Z 2.19.101: black vanished on the dark theme)
+                painter.fillRect(QRect(rect.left(), rect.bottom() - 2, rect.width(), 3), QColor(core.CHAT_TAB_LINE))
+            elif not primary and index == self.currentIndex():
                 painter.fillRect(QRect(rect.left(), rect.bottom() - 2, rect.width(), 3), QColor(text))
         if self.drop_hint:                                         # a shell window is over the bar: this is where it goes
             painter.setPen(QPen(QColor('#ffc94d'), 4))
@@ -124,7 +171,23 @@ class ShellTabBar(QTabBar):
         painter.end()
 
 
-class ShellPage(QWidget):
+class TabColored(QWidget):
+    """Z 2.19.97: the base of every page that sits in a colored tab (a shell page, a chatbot helper): the tab's (background, text) pair is taken HERE, once; what each page paints
+    with it is its own apply_look()."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.look = None                                           # (background, text) of the tab's color pair
+
+    def set_look(self, background, text):
+        self.look = (background, text)
+        self.apply_look()
+
+    def apply_look(self):
+        raise NotImplementedError
+
+
+class ShellPage(TabColored):
     """One shell's page: black like the terminal. Before its shell has started (a tab brought back on opening a project) it shows a Start button."""
     start_wanted = Signal()
 
@@ -133,7 +196,6 @@ class ShellPage(QWidget):
         self.setObjectName('consolepage')
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.view = None
-        self.look = None                                           # (background, text) of the tab's color pair
         self.layout_box = QVBoxLayout(self)
         self.layout_box.setContentsMargins(0, 0, 0, 0)
         self.start_button = QPushButton('Start shell')
@@ -141,9 +203,9 @@ class ShellPage(QWidget):
         self.start_button.clicked.connect(self.start_wanted)
         self.layout_box.addWidget(self.start_button, 0, Qt.AlignCenter)
 
-    def set_look(self, background, text):
+    def apply_look(self):
         """The page and its terminal take the tab's colors, so the shell you are in is plain to see."""
-        self.look = (background, text)
+        background, text = self.look
         self.setStyleSheet(f'#consolepage {{ background: {background}; }}')
         if self.view is not None:
             self.view.set_colors(background, text)
@@ -188,13 +250,24 @@ class ShellWindow(QWidget):
     released = Signal(QPoint)                                      # the title bar was let go of (where the cursor is on screen)
     carried = Signal(QPoint)                                       # the window is being moved (where the cursor is on screen)
 
-    def __init__(self, page, name, look):
+    def __init__(self, page, name, look, bar=None, frame=None, icon=None):
         super().__init__(None, Qt.Window)
         self.page = page
-        self.setWindowTitle(name)
-        self.setStyleSheet(f'ShellWindow {{ background: {look[0]}; }}')
+        self.bubbles_outside = True                                # Z 2.19.96: the yellow buttons' bubbles of a page in this window stand above the window's top edge (see callout.LitHint)
+        if icon is not None:
+            self.setWindowIcon(icon)                               # Z 2.19.95: the base class carries the main window's icon, so a torn shell and a torn helper both show it
+        self.bar = bar                                             # Z 2.19.92: a helper chat brings its own grey bar of buttons (a shell has none here)
+        self.setWindowTitle(f'{name} - Zygote Chatbot Helper' if bar is not None else name)      # Z 2.19.94: a helper's window says what it is
+        self.setStyleSheet(f'ShellWindow {{ background: {frame or look[0]}; }}')
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        margin = FRAME_WIDTH                                       # Z 2.19.95: every torn window (a shell as much as a helper chat) has the main window's frame around it, in Zygote's background color
+        layout.setContentsMargins(margin, margin, margin, margin)
+        layout.setSpacing(0)
+        if bar is not None:
+            layout.addWidget(bar)
+            bar.show()
+            bar.set_docking(True)
+            bar.raise_button.clicked.connect(self.dock_wanted)
         layout.addWidget(page)
         page.show()
         self.resize(760, 420)
@@ -217,17 +290,20 @@ class ShellWindow(QWidget):
 
 
 class BottomTabs(QTabWidget):
-    """Log, Console, the shells, and a "+" tab at the end that makes the next shell."""
+    """Log, Console, the shells, and a small "+" button at the far right of the tab row (Z 2.19.107.1: no longer a tab among the others) that makes the next shell."""
+    renamed = Signal(object, str)
+    plus_pressed = Signal()
 
     def __init__(self):
         super().__init__()
         self.tab_bar = ShellTabBar()
         self.setTabBar(self.tab_bar)
-        self.plus_page = QWidget()
+        self.plus_button = None
         self.rename_box = None
         self.pages_stack = self.findChild(QStackedWidget)          # the stack of the pages (the tab widget's own); the row of bars goes above it
         self.tools = None                                          # the stack of the bars (one ToolRow per tab), full width under the tab names
         self.placed = None                                         # where the pages' stack was put last (a layout of Qt puts it back: then the rows are made again)
+        # Z 2.19.109: the tabs sit at the LEFT again (the 108 right-justify moved Log, Console and every tab). Only the shell tabs on the right needs its own bar: pinned for 110.
 
     def set_tools(self, tools):
         """The stack of grey bars goes under the tab names, over the full width. The page of the tab starts under it."""
@@ -271,17 +347,23 @@ class BottomTabs(QTabWidget):
         return handled
 
     def add_plus(self):
-        index = self.addTab(self.plus_page, '+')
-        self.tab_bar.setTabData(index, PLUS)
-        self.setTabToolTip(index, f'New shell: a command prompt in its own tab (up to {core.SHELL_LIMIT})')
-        self.tab_bar.setTabButton(index, QTabBar.RightSide, None)
+        """The grey "+" at the far right of the same row as the tab names (the tab widget's corner): a click makes the next shell. It can never be taken for a tab and never moves."""
+        self.plus_button = QToolButton()
+        self.plus_button.setText('+')
+        self.plus_button.setAutoRaise(False)                       # Z 2.19.108: always drawn (a raise-on-hover button looked missing until the pointer was over it), and bigger
+        self.plus_button.setFixedSize(34, 26)
+        self.plus_button.setStyleSheet('QToolButton { font-size: 20px; font-weight: bold; border: 1px solid #8a8a8a; border-radius: 4px; margin: 1px 4px; } QToolButton:hover { background: #d8e8ff; }')
+        self.plus_button.setCursor(Qt.ArrowCursor)
+        self.plus_button.setToolTip(f'New shell: a command prompt in its own tab (up to {core.SHELL_LIMIT})')
+        self.plus_button.clicked.connect(self.plus_pressed)
+        self.setCornerWidget(self.plus_button, Qt.TopRightCorner)
 
     def shell_pages(self):
         return [self.widget(at) for at in range(self.count()) if isinstance(self.widget(at), ShellPage)]
 
     def add_shell_page(self, page, name, color, close_button):
-        """Put a shell page before the "+" tab, in its color pair, with its close button."""
-        index = self.insertTab(self.indexOf(self.plus_page), page, name)
+        """Put a shell page at the end of the tabs, in its color pair, with its close button."""
+        index = self.addTab(page, name)
         self.set_color(page, color)
         self.tab_bar.setTabButton(index, QTabBar.RightSide, close_button)
         return index
@@ -329,10 +411,14 @@ class BottomTabs(QTabWidget):
             self.rename_box = None
 
     def set_name(self, page, text):
-        index = self.indexOf(page)
+        try:
+            index = self.indexOf(page)
+        except RuntimeError:
+            return                                                 # the page was deleted (its tab closed) while a name was on its way
         if index >= 0:
             self.setTabText(index, text)
             self.tab_bar.update()
+            self.renamed.emit(page, text)                          # Z 2.19.92: a helper chat's tab keeps its name in its record
 
 
 def close_button():

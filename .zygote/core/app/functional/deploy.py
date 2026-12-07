@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -29,11 +30,12 @@ def settings(project):
         wanted = ''                                                  # Zygote's own packages are not another project's (Z 2.19.24: a project's .zygote copy is never offered)
     return {'requirements': wanted, 'window': bool(saved.get('window', True)), 'args': saved.get('args', ''),
             'include': list(saved.get('include', [])), 'exclude': list(saved.get('exclude', [])), 'built_version': saved.get('built_version', ''),
-            'target': saved.get('target', 'folder') if saved.get('target', 'folder') in TARGETS else 'folder'}
+            'target': saved.get('target', 'folder') if saved.get('target', 'folder') in TARGETS else 'folder', 'run_setup': bool(saved.get('run_setup', False)),
+            'zip': zip_wanted(project)}
 
 
 TARGETS = ('folder', 'exe')                  # folder: start files + program (no exe: Defender leaves it alone); exe: the self-extracting program
-START_FILES = ('start.bat', 'start.sh', 'start.command')              # inside program\: they start the program (and say "Run setup first" when the environment is not there)
+START_FILES = ('start.bat', 'start.sh', 'start.command')              # the hand-written TEMPLATES in tools\deploy: Deploy copies each one into program\ under the program's name in capitals (VFLOW.bat), never as start.*
 SETUP_FILES = ('setup.bat', 'setup.sh', 'setup.command')              # the only files at the top of the folder: each runs program\\deploy_setup.py
 SETUP_SCRIPT = core.zpath(core.ZYGOTE_ROOT, 'tools', 'deploy', 'deploy_setup.py')
 PACKAGE_README = core.zpath(core.ZYGOTE_ROOT, 'tools', 'deploy', 'PACKAGE_README.md')       # hand-written; Deploy copies it into program\README_RUNTIME.md
@@ -167,6 +169,25 @@ def old_exe(project):
     return exe if exe.exists() else None
 
 
+def old_programs(project):
+    """The program folders of an earlier deployment that are still there (the exe's home folder, the deploy folder): where its setup may have written things outside the folder."""
+    found = []
+    for base in (old_home(project), old_folder(project)):
+        if base is not None and (base / 'program' / 'deploy.json').is_file():
+            found.append(base / 'program')
+    return found
+
+
+def clean_removal(program):
+    """Z 2.19.126.21: the removal Deploy's own setup offers (found steps: the project's file first, then shortcuts and the PATH), run for an earlier deployment before it is deleted.
+    The code is the current deploy_setup.py (the one every package carries), pointed at that deployment's program folder. Returns the sentences; nothing here stops the delete."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('zygote_deploy_setup', START_DIR / 'deploy_setup.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.clean_removal(program)
+
+
 def old_home(project):
     """The folder that exe made when it was run (<project>_home), or None."""
     home = exe_path(project).parent / home_name(project)
@@ -248,9 +269,56 @@ def save_settings(project, requirements, window, args='', ticked=None):
         include = [name for name in shown if name in ticked]
         exclude = [name for name in shown if name not in ticked]
     state = core.load_state(project)
-    state['deploy'] = {'requirements': rel, 'window': bool(window), 'args': (args or '').strip(), 'include': include, 'exclude': exclude, 'built_version': earlier['built_version'], 'target': earlier['target']}
+    state['deploy'] = {'requirements': rel, 'window': bool(window), 'args': (args or '').strip(), 'include': include, 'exclude': exclude, 'built_version': earlier['built_version'], 'target': earlier['target'], 'run_setup': earlier['run_setup']}
     core.save_state(project, state)
     return settings(project)
+
+
+ZIP_KEY = 'deploy_zip'                       # Z 2.19.126.35: the sticky "Also make a ZIP" tick: in this computer's file of the project (.zygote/user/zygote.json), kept until it is unticked
+
+
+def zip_wanted(project):
+    """Z 2.19.126.35: whether "Also make a ZIP of the deployment folder" is ticked. Read from the file each time (restarts included); a Deploy never changes it."""
+    return bool(core.load_state(project).get(ZIP_KEY, False))
+
+
+def save_zip_wanted(project, wanted):
+    """Z 2.19.126.35: the tick is kept per project until the person unticks it."""
+    state = core.load_state(project)
+    state[ZIP_KEY] = bool(wanted)
+    core.save_state(project, state)
+    if zip_wanted(project) != bool(wanted):                      # Z 2.19.126.40 (pin 1626): what was just written is read back from the disk; a tick that did not stay is said at once, never lost silently
+        raise ZygoteError(f'The Deploy ZIP tick was saved as {bool(wanted)} but the file {core.state_path(project)} reads back {zip_wanted(project)}.')
+    return bool(wanted)
+
+
+def save_run_setup(project, wanted):
+    """Z 2.19.126.26: the sticky tick of the Deploy panel, "Run setup in the deployment folder". It stays as it is, restarts included, until the person unticks it."""
+    state = core.load_state(project)
+    state.setdefault('deploy', {})['run_setup'] = bool(wanted)
+    core.save_state(project, state)
+    return bool(wanted)
+
+
+def holders(folder):
+    """Z 2.19.126.26, Windows only (flagged exception, written down): what holds `folder`, as sentences for the Log and the error. The system is asked first (psutil, in this process: every process whose
+    working folder or open file is inside the folder). NOTHING is closed or stopped: the person decides. Not Windows: []. Without psutil: one sentence saying the lookup could not be made (never silent)."""
+    if sys.platform != 'win32':
+        return []
+    try:
+        import psutil
+    except ImportError:
+        return ['Zygote could not look up what holds the folder: the psutil package is not installed here.']
+    root = os.path.normcase(os.path.abspath(str(folder)))
+    found = []
+    for process in psutil.process_iter(['pid', 'name']):
+        try:
+            places = [process.cwd()] + [one.path for one in process.open_files()]
+        except (psutil.Error, OSError):
+            continue
+        if any(os.path.normcase(os.path.abspath(place)).startswith(root) for place in places if place):
+            found.append(f"{process.info['name']} (process {process.info['pid']}) holds {folder}")
+    return found or [f'Zygote looked and no process it can see holds {folder}: Windows may still keep it until a reboot.']
 
 
 def save_target(project, target):
@@ -275,6 +343,30 @@ def home_name(project):
     """The folder the package unpacks: <project>_runtime (the runtime form; a development form <project>_development comes later). A name with characters Windows refuses is cleaned."""
     name = core.BAD_NAME_CHARACTERS.sub('_', core.project_name(project)).strip(' .') or 'project'
     return f'{name}_runtime'
+
+
+def zip_path(project):
+    """Z 2.19.126.30: deploy\\<project>_runtime.zip: the folder target's hand-off ZIP, beside the deployment folder (named like it, plus .zip)."""
+    return core.clean_path(project) / OUTPUT_REL / f'{home_name(project)}.zip'
+
+
+def zip_folder(project):
+    """Z 2.19.126.30: the deployment folder in ONE ZIP for a hand-off (another person, another project): the folder itself is the top of the ZIP, so extracting gives one folder. An older ZIP of the same name is replaced.
+    Returns (path, count of files). Loud when the folder is not there."""
+    folder = folder_path(project)
+    if not folder.is_dir():
+        raise core.ZygoteError(f'There is no deployment folder to zip: {folder}')
+    target = zip_path(project)
+    target.unlink(missing_ok=True)
+    count = 0
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as out:
+        for here, dirs, names in os.walk(folder):
+            dirs[:] = sorted(dirs)
+            for name in sorted(names):
+                path = Path(here) / name
+                out.write(path, Path(folder.name) / path.relative_to(folder))
+                count += 1
+    return target, count
 
 
 def exe_path(project):
@@ -379,12 +471,21 @@ def build(project, dest=None, target=None):
     return dest, count
 
 
+FILE_ICON_NAME = 'file.ico'                                    # Z 2.19.126.12: the icon of the files the program opens, inside program\\ (setup puts it on the file type)
+LOG_NAME = 'deploy_log.txt'                                   # what Deploy copied, inside program\\
 ICON_NAME = 'program.ico'                                     # the program's icon inside program\\ (setup puts it on the shortcuts)
 
 
 def command_name(project):
     """The word typed in a console to start the deployed program: the project's name in lower case, safe for a file name (VFlow -> vflow)."""
     return core.BAD_NAME_CHARACTERS.sub('_', core.project_name(project)).strip(' .').replace(' ', '_').lower() or 'program'
+
+
+def launcher_names(command):
+    """{template: name in the package}: the start launchers carry the program's name in capitals (Z 2.19.126.23: VFLOW.bat, VFLOW.sh, VFLOW.command), so Windows file associations and Open with
+    tell programs apart (every one used to be start.bat). On Windows the name typed in a console (vflow) runs VFLOW.bat: one file, no second copy. The setup files keep their names."""
+    caps = command.upper()
+    return {'start.bat': f'{caps}.bat', 'start.sh': f'{caps}.sh', 'start.command': f'{caps}.command'}
 
 
 PROGRAM_DIR = 'program'                                       # inside the deploy folder: the project's files, deploy.json, deploy_run.py and the environment
@@ -407,44 +508,78 @@ def remove_folder(project):
         _remove(folder)
 
 
-def build_folder(project, dest=None):
+def clear_folder(project):
+    """Z 2.19.126.24: Overwrite: everything INSIDE the earlier deploy folder is removed and the folder itself stays (Windows can hold a folder, even an empty one, until a reboot: the new package is then made in it).
+    A file inside that cannot be removed is loud, like remove_folder. Returns the number of entries removed."""
+    folder = old_folder(project)
+    if folder is None:
+        return 0
+    inside = sorted(folder.iterdir())
+    for path in inside:
+        _remove(path)
+    return len(inside)
+
+
+def file_type(project):
+    """What the project says about the files its program opens, from its own app_tree/dependencies.json: {'file_extension': '.vfc', 'open_with': ['start.bat', ...]} (both empty when it says nothing:
+    then setup puts no icon on any file type). Hand-written by the project, read as it is. Loud when it is not the shape below."""
+    one = dependencies(project).get('file_type') or {}
+    extension, open_with = one.get('extension', ''), one.get('open_with', [])
+    if not isinstance(extension, str) or not isinstance(open_with, list) or any(not isinstance(name, str) for name in open_with):
+        raise ZygoteError(f'{DEPENDENCIES}: file_type must be {{"extension": ".ext", "open_with": ["start.bat", ...]}}.')
+    if extension and not extension.startswith('.'):
+        raise ZygoteError(f'{DEPENDENCIES}: the file_type extension must start with a dot: {extension}')
+    names = launcher_names(command_name(project))                                           # a project that still writes start.bat means its launcher: it is named for the program now
+    return {'file_extension': extension, 'open_with': [names.get(name, name) for name in open_with]}
+
+
+def copy_log(wanted, copied):
+    """The text of deploy_log.txt: which program, which version, how many files and each name."""
+    return '\n'.join([f"Deploy of {wanted['name']} {wanted['version']}: {len(copied)} project files copied"] + copied) + '\n'
+
+
+def build_folder(project, dest=None, into=False):
     """Make the package as one folder, no exe: at its top only the three setup files (setup.bat, setup.sh, setup.command) and `program`; in `program` the project's files at
-    their own paths, deploy.json, deploy_run.py, deploy_setup.py, the three start files and README_RUNTIME.md. The environment is built on the computer that runs it, when setup is run. Returns (the folder, the number of project files). The folder must not be there: the caller clears an earlier one after asking."""
+    their own paths, deploy.json, deploy_run.py, deploy_setup.py, the three launchers (named for the program, in capitals) and README_RUNTIME.md. The environment is built on the computer that runs it, when setup is run. Returns (the folder, the number of project files). The folder must not be there: the caller clears an earlier one after asking. into=True (Overwrite): the folder may be there when it is EMPTY."""
     command = command_name(project)
     icon = core.program_icon(project)
     icon = icon if icon and Path(icon).suffix.lower() == '.ico' else None
-    wanted = dict(plan(project), gate=True, command=command, icon=ICON_NAME if icon else '')       # data for deploy_run.py and setup: the environment is built only when setup is run
+    file_icon = core.file_icon(project)
+    file_icon = file_icon if file_icon and Path(file_icon).suffix.lower() == '.ico' else None
+    wanted = dict(plan(project), gate=True, command=command, icon=ICON_NAME if icon else '', file_icon=FILE_ICON_NAME if file_icon else '', **file_type(project))       # data for deploy_run.py and setup: the environment is built only when setup is run
     sources = [RUN_SCRIPT, SETUP_SCRIPT, PACKAGE_README] + [START_DIR / name for name in START_FILES + SETUP_FILES]
     for source in sources:
         if not source.is_file():
             raise ZygoteError(f'The start file is missing: {source}. Unpack the build ZIP again.')
-    carried_names = START_FILES + SETUP_FILES + ('deploy.json', 'deploy_run.py', 'deploy_setup.py', 'README_RUNTIME.md', f'{command}.bat', command, ICON_NAME)
-    taken = [name for _, name in files(project) if name in carried_names]
+    carried_names = [name.lower() for name in tuple(launcher_names(command).values()) + SETUP_FILES + ('deploy.json', 'deploy_run.py', 'deploy_setup.py', 'README_RUNTIME.md', ICON_NAME, FILE_ICON_NAME, LOG_NAME)]
+    taken = [name for _, name in files(project) if name.lower() in carried_names]
     if taken:
         raise ZygoteError(f'The project already has {taken[0]} at its top: Deploy writes a file of that name. Rename yours first.')
     folder = Path(dest) if dest else folder_path(project)
-    if folder.exists():
+    if folder.exists() and not (into and folder.is_dir() and not any(folder.iterdir())):
         raise ZygoteError(f'{folder} is there already: it is cleared first (Deploy asks).')
     program = folder / PROGRAM_DIR
     count = 0
     program.mkdir(parents=True)
+    copied = []
     for path, name in files(project):
         target = program / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
+        copied.append(name)
         count += 1
     (program / 'deploy.json').write_text(json.dumps(wanted, indent=2) + '\n', encoding='utf-8')
     shutil.copyfile(RUN_SCRIPT, program / 'deploy_run.py')
     shutil.copyfile(SETUP_SCRIPT, program / 'deploy_setup.py')
     shutil.copyfile(PACKAGE_README, program / 'README_RUNTIME.md')
-    for name in START_FILES:                                       # the start files live inside program\\ (hidden from the top)
-        shutil.copyfile(START_DIR / name, program / name)
+    for template, name in launcher_names(command).items():         # the launchers live inside program\\ (hidden from the top), named for the program in capitals; copies of the hand-written templates, never generated
+        shutil.copyfile(START_DIR / template, program / name)
         (program / name).chmod(0o755)
-    shutil.copyfile(START_DIR / 'start.bat', program / f'{command}.bat')      # what typing the program's name runs (a copy of the hand-written start file, never generated)
-    shutil.copyfile(START_DIR / 'start.sh', program / command)
-    (program / command).chmod(0o755)
     if icon:
         shutil.copyfile(icon, program / ICON_NAME)                                 # the icon of the shortcuts setup writes
+    if file_icon:
+        shutil.copyfile(file_icon, program / FILE_ICON_NAME)                       # the icon of the files the program opens (setup puts it on the file type)
+    (program / LOG_NAME).write_text(copy_log(wanted, copied), encoding='utf-8')    # Z 2.19.126.12: what was copied, one name per line
     for name in SETUP_FILES:                                       # the three setup files stay at the top: the person sees nothing else but program\\
         shutil.copyfile(START_DIR / name, folder / name)
         (folder / name).chmod(0o755)

@@ -6,7 +6,7 @@ folder or a build ZIP); it never reaches the recycle bin."""
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QRect, Qt, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QCursor, QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QListView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTreeView
 
 from ui_ux.lazy_model import PATHS_FORMAT
@@ -15,15 +15,28 @@ from ui_ux.recycle import SLOTS_FORMAT
 
 
 class BinDrops:
-    """What the two views share (one code path): drops on the recycle bin row, drops of bin items on the folder in view."""
+    """What the two views share (one code path): drops on the recycle bin row, drops of bin items on the folder in view, and the end of a drag OUT (told with where the pointer was let go)."""
+    def startDrag(self, actions):
+        """The drag itself is Qt's (nothing changes in it). When it ends, `dragFinished` says which files were dragged and where the pointer was: the owner decides if that is outside its window."""
+        model = self.model()
+        paths = sorted({model.filePath(index) for index in self.selectedIndexes() if index.isValid() and model.node(index).kind == 'item'})
+        super().startDrag(actions)
+        self.dragFinished.emit(paths, QCursor.pos())
+
     def bin_target(self, event):
         """The row under the pointer when it can take a drop: the recycle bin row or a folder (a folder takes the green items moved into it)."""
         index = self.indexAt(event.position().toPoint())
         model = self.model()
         return index if model.is_bin(index) or model.is_folder_target(index) else QModelIndex()
 
+    def refusal_words(self, target, data):
+        """What a refused DROP says (never what a pass over a row says)."""
+        names = ', '.join(Path(path).name for path in self.model().dragged_paths(data))
+        if self.model().is_bin(target):
+            return f'Refused by the recycle bin: {names} (only the green items you work on can be thrown away).'
+        return f'Not moved into {target.data()}: {names} (only the green items you work on can be moved, and not into themselves or into Zygote folders).'
+
     def dragEnterEvent(self, event):
-        self.refused_told = False
         if event.mimeData().hasFormat(PATHS_FORMAT) or event.mimeData().hasFormat(SLOTS_FORMAT):
             event.acceptProposedAction()
         else:
@@ -38,14 +51,7 @@ class BinDrops:
             if target.isValid() and self.model().canDropMimeData(data, Qt.MoveAction, -1, -1, target):
                 event.acceptProposedAction()
             else:
-                event.ignore()                                  # the no-drop cursor
-                if target.isValid() and not getattr(self, 'refused_told', False):
-                    self.refused_told = True
-                    names = ', '.join(Path(path).name for path in self.model().dragged_paths(data))
-                    if self.model().is_bin(target):
-                        self.refused.emit(f'Refused by the recycle bin: {names} (only the green items you work on can be thrown away).')
-                    else:
-                        self.refused.emit(f'Not moved into {target.data()}: {names} (only the green items you work on can be moved, and not into themselves or into Zygote folders).')
+                event.ignore()                                  # the no-drop cursor (Z 2.19.126.30: passing over a row says nothing; only a DROP that is refused is told)
         else:
             self.window().dragEnterEvent(event)
 
@@ -60,7 +66,11 @@ class BinDrops:
                 event.acceptProposedAction()
             else:
                 event.ignore()
+                if target.isValid():
+                    self.refused.emit(self.refusal_words(target, data))
         else:
+            index = self.indexAt(event.position().toPoint())                    # Z 2.19.126.17: a drop from the desktop onto a FOLDER row goes inside that folder (the window reads this once)
+            self.window().drop_row = self.model().filePath(index) if index.isValid() and self.model().is_folder_target(index) else ''
             self.window().dropEvent(event)
 
 
@@ -85,12 +95,7 @@ class UpButton(QPushButton):
 
 
 class HeldDelegate(QStyledItemDelegate):
-    """A locked item has its name underlined (the lock mark in front of it comes from the model). The underline is drawn here, not set by the model's font, so the panel's zoom still decides the size."""
-
-    def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
-        if index.data(HELD_ROLE):
-            option.font.setUnderline(True)
+    """A locked item shows the lock mark in front of its name (it comes from the model) and NOTHING else: no underline (Z 2.19.101: an underline hid the underscores of the names)."""
 
 
 class FullNameDelegate(HeldDelegate):
@@ -120,6 +125,7 @@ class FullNameDelegate(HeldDelegate):
 
 
 class FolderIcons(BinDrops, QListView):
+    dragFinished = Signal(list, object)                        # (paths dragged, the global point where the pointer was let go)
     refused = Signal(str)                                      # a refused drop on the recycle bin row (the Log says it)
     restoreDropped = Signal(list)                              # slots dragged out of the bin and dropped on the view
 
@@ -133,6 +139,7 @@ class FolderIcons(BinDrops, QListView):
 
 
 class FolderDetails(BinDrops, QTreeView):
+    dragFinished = Signal(list, object)
     refused = Signal(str)
     restoreDropped = Signal(list)
 

@@ -14,13 +14,18 @@ class BottomRaise:
 
     def add(self, bar):
         """A bar of the tab strip: its raise button joins (it shows the state at once)."""
+        if bar in self.bars:
+            return                                             # one connection per bar, never two
         self.bars.append(bar)
         bar.raise_button.clicked.connect(self.pressed)
         bar.set_raised(self.before is not None)
 
     def remove(self, bar):
+        """A bar leaves the strip (a helper torn off into a window): its button stops raising the drag bar. Before Z 2.19.95 the connection stayed, so pressing Dock in the
+        window also toggled the main window's drag bar (it jumped to the raised place), and every tear-off and dock back added one more connection."""
         if bar in self.bars:
             self.bars.remove(bar)
+            bar.raise_button.clicked.disconnect(self.pressed)
 
     def show_state(self):
         for bar in self.bars:

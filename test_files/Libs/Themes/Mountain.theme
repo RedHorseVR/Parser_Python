@@ -1,0 +1,12 @@
+Name=Mountain
+Background=#2b2f36
+Line=#9fb4c7
+Text=#eceff1
+Comment=#ff9e80
+Highlight=#cfd8dc
+Highlight text=#1c2127
+Errors=#ff0000
+Program counter=#ffff00
+Simulation error=#00ff00
+Trace=#ffffff
+Breakpoint=#0000ff
