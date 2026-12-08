@@ -1,6 +1,6 @@
 {
   "started_with": "Z_2.17.2",
-  "last_upgraded_to": "Z_2.19.126.46",
+  "last_upgraded_to": "Z_2.19.126.60",
   "events": [
     {
       "when": "2026-11-21T13:46:08-06:00",
@@ -513,6 +513,41 @@
         "kept": [],
         "overridden": []
       }
+    },
+    {
+      "when": "2026-12-07T09:24:19-06:00",
+      "zygote": "Z_2.19.126.47",
+      "what": "Opened with Zygote Z_2.19.126.47 (before: Z_2.19.126.46; forward)"
+    },
+    {
+      "when": "2026-12-07T11:14:45-06:00",
+      "zygote": "Z_2.19.126.48",
+      "what": "Opened with Zygote Z_2.19.126.48 (before: Z_2.19.126.47; forward)"
+    },
+    {
+      "when": "2026-12-07T11:36:09-06:00",
+      "zygote": "Z_2.19.126.49",
+      "what": "Opened with Zygote Z_2.19.126.49 (before: Z_2.19.126.48; forward)"
+    },
+    {
+      "when": "2026-12-07T13:10:01-06:00",
+      "zygote": "Z_2.19.126.50",
+      "what": "Opened with Zygote Z_2.19.126.50 (before: Z_2.19.126.49; forward)"
+    },
+    {
+      "when": "2026-12-07T14:34:21-06:00",
+      "zygote": "Z_2.19.126.51",
+      "what": "Opened with Zygote Z_2.19.126.51 (before: Z_2.19.126.50; forward)"
+    },
+    {
+      "when": "2026-12-07T16:39:33-06:00",
+      "zygote": "Z_2.19.126.55",
+      "what": "Opened with Zygote Z_2.19.126.55 (before: Z_2.19.126.51; forward)"
+    },
+    {
+      "when": "2026-12-08T00:48:48-06:00",
+      "zygote": "Z_2.19.126.60",
+      "what": "Opened with Zygote Z_2.19.126.60 (before: Z_2.19.126.55; forward)"
     }
   ]
 }

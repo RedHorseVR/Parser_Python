@@ -107,9 +107,26 @@ def is_protected_file(rel):
     return bool(rel) and rel.lower() in [name.lower() for name in PROTECTED_FILES]
 
 
+CHAT_PREFIX = 'chatbot_'                         # Z 2.19.126.47: on disk a chat is always chatbot_<fixed code> (see functional/chat_places.py)
+BLUE_FOLDERS = ('app_tree/chatbots', 'app_tree/notes', 'app_tree/tests', 'app_tree/architecture')      # Z 2.19.126.47: development-only, never deployed; the FOLDER itself is protected (what is inside is the person's, with care)
+
+
+def is_structure_folder(rel):
+    """True for a folder of Zygote's chat tree that is never deleted in the workbench: the four blue app_tree folders themselves, a chat's own folder under app_tree/chatbots (chatbot_<code>, and its mailbox),
+    and a chat's folder in downloads (downloads/chatbot_<code>). Z 2.19.126.48: no company level anywhere. A chat's folders go only with the chat. Files inside are not covered."""
+    if not rel:
+        return False
+    parts = rel.lower().split('/')
+    if rel.lower() in BLUE_FOLDERS:
+        return True
+    if parts[:2] == ['app_tree', 'chatbots'] and len(parts) in (3, 4):
+        return parts[2].startswith(CHAT_PREFIX) and (len(parts) == 3 or parts[3] == 'mailbox')
+    return len(parts) == 2 and parts[0] == 'downloads' and parts[1].startswith(CHAT_PREFIX)
+
+
 def is_blue(rel):
-    """True for a path shown in blue: the sacred ones, the frozen ones, and the .zygote folder itself (it holds only blue things and Zygote's two version files)."""
-    return rel == DOT or is_sacred(rel) or any(under(rel, name) for name in FROZEN)
+    """True for a path shown in blue: the sacred ones, the frozen ones, the .zygote folder itself (it holds only blue things and Zygote's two version files), and the chat tree's structure folders."""
+    return rel == DOT or is_sacred(rel) or any(under(rel, name) for name in FROZEN) or (is_structure_folder(rel) and not rel.lower().startswith('downloads/'))
 
 
 def now():
@@ -224,6 +241,51 @@ def load_settings():
         return json.loads(path.read_text(encoding='utf-8'))
     except ValueError as error:
         raise ZygoteError(f'{path} is damaged ({error}). Fix or delete it.') from error
+
+
+LAST_CHATBOT_KEY = 'last_chatbot'                         # Z 2.19.126.50: in this computer's settings: the front address of the company used last (a blank session opens on it)
+SCRATCH_PREFIX = 'zygote_new_'                            # Z 2.19.126.50: a blank session's working folder in the computer's temp folder: it ends with the window
+
+
+def company_front(url):
+    """The front address of the company of any chat address: the address data/chatbots.json lists for that site, else the site's own front page."""
+    from urllib.parse import urlparse
+    parts = urlparse(url or '')
+    if not parts.netloc:
+        return ''
+    listed = next((one['url'] for one in known_chatbots() if urlparse(one['url']).netloc == parts.netloc), '')
+    return listed or f'{parts.scheme}://{parts.netloc}/'
+
+
+def remember_last_chatbot(url):
+    """The company the person used last is kept for a blank session (one setting; nothing else changes)."""
+    front = company_front(url)
+    if front and load_settings().get(LAST_CHATBOT_KEY) != front:
+        save_setting(LAST_CHATBOT_KEY, front)
+
+
+def last_chatbot():
+    """The front address of the company used last on this computer, '' on a fresh install (the chat must be set up first)."""
+    return str(load_settings().get(LAST_CHATBOT_KEY) or '')
+
+
+def make_scratch_project():
+    """Z 2.19.126.50: a blank session's folder: made in the temp folder with the Zygote structure so the chat has a place for what it sends and gets. Not a project of the person: when the chat
+    gives its first ZIP that ZIP becomes the project; the folder is removed when the window closes (remove_scratch_project)."""
+    import tempfile
+    folder = clean_path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX))
+    adopt_project(folder, 'New project')
+    set_project_name(folder, 'New project')
+    return folder
+
+
+def remove_scratch_project(folder):
+    """The folder of a blank session goes with its window. Only a folder made by make_scratch_project (in the temp folder, by its name) is ever removed; anything else raises."""
+    import tempfile
+    folder = clean_path(folder)
+    if folder.parent != clean_path(tempfile.gettempdir()) or not folder.name.startswith(SCRATCH_PREFIX):
+        raise ZygoteError(f'{folder} is not a blank session folder: nothing was removed.')
+    shutil.rmtree(folder)
 
 
 def save_setting(key, value):
@@ -1103,14 +1165,28 @@ def company_key(url):
     return re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'chatbot'
 
 
+UNSUPPORTED_FOLDER = 'unsupported'              # Z 2.19.126.49: under .zygote/user: the profiles of the one-way chatbots (Copilot, Mistral, DeepSeek...) sit apart from the four that take a ZIP
+
+
+def company_supported(url):
+    """True when the address is a site of a chatbot that takes a ZIP (data/chatbots.json 'zip'); a one-way chatbot or a site Zygote does not list is not."""
+    from urllib.parse import urlparse
+    site = urlparse(url or '').netloc
+    return any(urlparse(one['url']).netloc == site and one.get('zip') for one in known_chatbots())
+
+
 def profile_folder(project, url):
-    """The company's own storage on this computer (its sign-in and cache), shared by every chat of that company, the main chat too (Z 2.19.115). Never in a ZIP (package_files). No downloads here."""
-    return Path(project) / DOT / 'user' / f'{company_key(url)}_profile'
+    """The company's own storage on this computer (its sign-in and cache), shared by every chat of that company, the main chat too (Z 2.19.115). Never in a ZIP (package_files). No downloads here.
+    Z 2.19.126.49: a one-way chatbot's is in .zygote/user/unsupported/."""
+    home = Path(project) / DOT / 'user'
+    return (home if company_supported(url) else home / UNSUPPORTED_FOLDER) / f'{company_key(url)}_profile'
 
 
 def is_profile_folder(relative):
-    """True for .zygote/user/<anything>_profile: a sign-in folder, never in a ZIP."""
+    """True for .zygote/user/<anything>_profile (and .zygote/user/unsupported/<anything>_profile): a sign-in folder, never in a ZIP."""
     parts = Path(relative).as_posix().split('/')
+    if len(parts) == 4 and parts[:3] == [DOT, 'user', UNSUPPORTED_FOLDER]:
+        return parts[3].endswith('_profile')
     return len(parts) == 3 and parts[0] == DOT and parts[1] == 'user' and parts[2].endswith('_profile')
 
 
@@ -1134,19 +1210,19 @@ def chat_address(project, helper=None):
 
 
 def chat_folder(project, helper=None):
-    """Z 2.19.115: everything one chat is given lives in ONE folder, downloads\\<company>\\<chat id>: its branch ZIP and its handoffs. The id never changes (a rename moves nothing), the company
+    """Z 2.19.115: everything one chat is given lives in ONE folder, downloads\\chatbot_<code> (Z 2.19.126.48: no company level): its branch ZIP and its handoffs. The id never changes (a rename moves nothing), the company
     is the chat's chatbot. Zygote's workbench shows it with the chat's name and color."""
-    return downloads_folder(project) / company_key(chat_address(project, helper)) / (helper or MAIN_CHAT_ID)
+    return downloads_folder(project) / (CHAT_PREFIX + (helper or MAIN_CHAT_ID))      # Z 2.19.126.48: downloads/chatbot_<code>, no company level (only the code is on disk)
 
 
-RECORDS_REL = '.zygote/zip'                       # Z 2.19.126.42: what Zygote KEEPS about a chat (its LAST_SENT.zip), protected, never zipped, one folder per chat by its fixed id (a rename moves nothing)
+RECORDS_REL = '.zygote/chatbots'                       # Z 2.19.126.42: what Zygote KEEPS about a chat (its LAST_SENT.zip), protected, never zipped, one folder per chat by its fixed id (a rename moves nothing)
 CORE_ZIPS_REL = '.zygote/core_zips'               # Z 2.19.126.42: the CORE.zip Push CORE makes
 
 
 def record_folder(project, helper=None):
     """Z 2.19.126.42: the ONE protected folder of a chat's kept copy: .zygote/zip/<chat id>. Never under downloads (that folder is disposable: anything there may be deleted at any time and is recreated
     when a chatbot downloads something). The same for Main and every helper."""
-    return Path(project) / '.zygote' / 'zip' / (helper or MAIN_CHAT_ID)
+    return Path(project) / '.zygote' / 'chatbots' / (CHAT_PREFIX + (helper or MAIN_CHAT_ID))      # Z 2.19.126.47: .zygote/chatbots/chatbot_<code> (was .zygote/zip/<code>)
 
 
 def fix_folder_case(folder):
@@ -1827,7 +1903,7 @@ def chatbot_texts():
     hello / introduction / bootstrap as before; Z 2.19.80: cold / core / files / same / closing are the parts of the Send ZIP line (see send_words)."""
     try:
         data = json.loads(CHATBOT_TEXTS_FILE.read_text(encoding='utf-8'))
-        return {name: str(data[name]).strip() for name in ('hello', 'introduction', 'bootstrap', 'naming', 'naming_helper', 'envelope', 'cold', 'core', 'files', 'gone', 'pins', 'same', 'closing', 'play_word', 'no_box', 'not_signed_in', 'muted_label', 'muted_toast', 'unmuted_toast', 'never_sent', 'updated_ready', 'mute_unavailable', 'mute_failed', 'mic_muted_label', 'mic_muted_toast', 'mic_unmuted_toast', 'mic_mute_unavailable', 'mic_mute_failed', 'send_page_ask', 'send_page_empty', 'send_page_saved', 'send_page_line', 'send_page_label', 'box_busy', 'zip_not_project', 'helper_zip_kept', 'box_waiting', 'handoff_request_main', 'handoff_request_helper', 'handoff_guard_main', 'handoff_guard_helper', 'cancel_handoff', 'primary_guard', 'find_chat_label', 'allow_zip_label', 'allow_zip_tip', 'zip_not_taken_tip', 'zip_off_tip', 'zip_send_title', 'zip_send_ask', 'zip_send_once', 'zip_send_always', 'zip_send_cancel', 'zip_send_cancelled', 'zip_auto_title', 'zip_auto_ask', 'zip_auto_label', 'zip_get_title', 'zip_get_ask', 'zip_get_once', 'zip_get_always', 'zip_get_keep', 'zip_get_cancel', 'zip_get_kept', 'zip_auto_footer', 'general_title', 'page_lines_label', 'page_lines_tip', 'smart_label', 'smart_tip', 'helper_limit_note', 'send_page_go', 'send_page_download', 'send_page_cancel', 'send_page_downloaded', 'changed_files_lead', 'changed_files_total', 'core_needs_lead', 'core_held_line', 'core_mine_line', 'up_to_date', 'branch_kept', 'branch_replaced', 'push_request_line', 'helper_lead', 'return_rule_helper', 'send_code_letters', 'send_code_length', 'rebase_title', 'rebase_ask', 'rebase_start', 'rebase_cancel', 'rebase_cancelled', 'rebase_no_branch', 'rebase_pulling', 'rebase_merged', 'rebase_waiting_resolve', 'rebase_resolver_title', 'rebase_resolver_lead', 'rebase_resolver_file', 'rebase_resolver_main', 'rebase_resolver_branch', 'rebase_resolver_confirm', 'rebase_resolver_cancel', 'rebase_done', 'rebase_line', 'rebase_continue', 'rebase_resolve', 'rebase_abort', 'rebase_abort_ask', 'rebase_aborted', 'rebase_bubble_lead', 'rebase_bubble_stage', 'rebase_bubble_conflicts', 'rebase_bubble_hint', 'rebase_view_files', 'rebase_word_pull', 'rebase_word_merge', 'rebase_word_resolve', 'rebase_word_test', 'rebase_word_push', 'rebase_stage_pull', 'rebase_stage_merge', 'rebase_stage_resolve', 'rebase_stage_push', 'rebase_busy', 'rebase_resolver_all_main', 'rebase_resolver_conflicts', 'rebase_resolver_use_main', 'rebase_resolver_use_branch', 'rebase_resolver_contrib_main', 'rebase_resolver_contrib_branch', 'rebase_resolver_contributions', 'rebase_resolver_contrib_lead', 'rebase_resolver_from_main', 'rebase_resolver_from_branch', 'resolver_open_tip', 'rebase_resolver_all_branch', 'rebase_resolver_cluster', 'run_bar_title', 'run_bar_ready', 'run_bar_run', 'run_bar_stop', 'run_bar_log', 'run_bar_delete', 'run_bar_approve', 'run_bar_cleanup', 'run_bar_running', 'run_bar_ended', 'run_bar_stopped', 'run_bar_no_log', 'run_bar_log_line', 'run_bar_delete_ask', 'run_bar_deleted', 'run_bar_cleanup_ask', 'run_bar_cleanup_done', 'run_bar_started', 'rebase_stage_test', 'rebase_waiting_test', 'merge_release_line', 'merge_notes_title', 'merge_notes_branch_head', 'please_log_in', 'allow_state_on', 'allow_state_off', 'pull_nothing_toast', 'pull_nothing_base_toast', 'repair_note', 'push_ignored_sending', 'pull_click_toast', 'resend_title', 'resend_ask', 'resend_yes', 'resend_no', 'again', 'return_rule', 'helper_get_tip', 'helper_send_tip', 'grey_push_title', 'grey_push_ask_helper', 'grey_push_ask_main', 'grey_pull_title', 'grey_pull_ask_helper', 'grey_pull_ask_main', 'grey_ok', 'grey_cancel', 'flavor_ask_label', 'flavor_introduce_label', 'ask_callout', 'ask_line', 'pull_ask_line', 'quiet_note', 'push_note', 'push_again_note', 'push_again_toast', 'push_card_reason', 'restart_title', 'restart_required', 'restart_button', 'reply_marker', 'reply_none_phrase', 'reply_pull_phrase', 'reply_none_toast', 'reply_pull_line', 'companies_title', 'companies_note', 'company_zip_label', 'company_mic_label', 'company_send_label', 'company_send_tip', 'auto_install_label', 'auto_install_tip', 'company_zip_none_tip', 'rebase_recorded', 'rebase_nothing_changed', 'reset_menu', 'reset_title', 'reset_ask', 'reset_item_request', 'reset_item_files', 'reset_item_record', 'reset_nothing', 'reset_done', 'reset_cancel', 'run_bar_view', 'run_bar_open', 'run_bar_run_tip', 'run_bar_stop_tip', 'run_bar_divider', 'run_bar_approve_ask', 'run_bar_approve_yes', 'run_bar_approve_no', 'run_bar_clear_ask', 'run_bar_clear_yes', 'run_bar_clear_no', 'run_bar_clear_stopped', 'run_failed_title', 'run_failed_text', 'run_bar_view_none', 'title_of_test', 'abort_quiet_label', 'run_bar_params_hint', 'run_bar_params_tip', 'run_bar_params_edit', 'run_bar_params_pick', 'run_bar_params_clear', 'run_bar_params_gone', 'run_bar_log_head_run', 'run_bar_log_head_crash', 'run_bar_log_head_zygote', 'run_bar_log_empty', 'run_bar_opened', 'changed_cluster_line', 'changed_cluster_words', 'rebase_resolver_file_cluster', 'rebase_declined', 'rebase_base_line', 'rebase_versions_line', 'rebase_branch_older', 'sent_copy_kept', 'last_sent_name', 'last_sent_moved', 'core_push_label', 'core_push_tip', 'core_push_bubble', 'core_push_versions', 'core_push_line', 'core_push_note', 'core_push_sent_line', 'core_rides_line', 'base_missing_callout', 'base_missing_tip', 'base_missing_reason', 'base_missing_push_callout', 'rebase_branch_stale', 'rebase_no_record', 'reset_helper_ask', 'reset_helper_done', 'pull_reset_line', 'pull_reset_line_plain', 'pull_reset_done', 'pull_reset_not_asked', 'pull_cancel_menu', 'pull_cancel_done', 'pull_reset_menu', 'push_blocked_tip', 'push_blocked_main_tip', 'push_blocked_main_bubble', 'pull_blocked_tip', 'cancelled_push_title', 'cancelled_push_ask', 'cancelled_push_yes', 'cancelled_push_no', 'cancelled_push_warning', 'pull_menu_reset_title', 'reset_item_declined', 'helper_branch_line', 'helper_main_line', 'helper_get_lead', 'helper_get_line', 'helper_changed_files_lead', 'helper_get_files_note', 'push_core_only_line', 'pull_grey_line', 'pull_grey_why_same', 'pull_grey_why_passed', 'pull_grey_why_nokey', 'log_runs_kept', 'merge_view_nothing', 'pull_request_line', 'merge_view_opened', 'run_bar_review_merge_tip', 'run_bar_review_merge', 'merge_view_go', 'merge_view_binary', 'merge_view_pick', 'merge_view_chose_branch', 'merge_view_chose_main', 'merge_view_head_conflicts', 'merge_view_head_main', 'merge_view_head_branch', 'merge_view_lead', 'merge_view_title', 'run_bar_approve_said_no', 'run_bar_approve_said_yes')}
+        return {name: str(data[name]).strip() for name in ('hello', 'introduction', 'bootstrap', 'naming', 'naming_helper', 'envelope', 'cold', 'core', 'files', 'gone', 'pins', 'same', 'closing', 'play_word', 'no_box', 'not_signed_in', 'muted_label', 'muted_toast', 'unmuted_toast', 'never_sent', 'updated_ready', 'mute_unavailable', 'mute_failed', 'mic_muted_label', 'mic_muted_toast', 'mic_unmuted_toast', 'mic_mute_unavailable', 'mic_mute_failed', 'send_page_ask', 'send_page_empty', 'send_page_saved', 'send_page_line', 'send_page_label', 'box_busy', 'zip_not_project', 'helper_zip_kept', 'box_waiting', 'handoff_request_main', 'handoff_request_helper', 'handoff_guard_main', 'handoff_guard_helper', 'cancel_handoff', 'primary_guard', 'find_chat_label', 'allow_zip_label', 'allow_zip_tip', 'zip_not_taken_tip', 'zip_off_tip', 'zip_send_title', 'zip_send_ask', 'zip_send_once', 'zip_send_always', 'zip_send_cancel', 'zip_send_cancelled', 'zip_auto_title', 'zip_auto_ask', 'zip_auto_label', 'zip_get_title', 'zip_get_ask', 'zip_get_once', 'zip_get_always', 'zip_get_keep', 'zip_get_cancel', 'zip_get_kept', 'zip_auto_footer', 'general_title', 'page_lines_label', 'page_lines_tip', 'smart_label', 'smart_tip', 'helper_limit_note', 'send_page_go', 'send_page_download', 'send_page_cancel', 'send_page_downloaded', 'changed_files_lead', 'changed_files_total', 'core_needs_lead', 'core_held_line', 'core_mine_line', 'up_to_date', 'branch_kept', 'branch_replaced', 'push_request_line', 'helper_lead', 'return_rule_helper', 'send_code_letters', 'send_code_length', 'rebase_title', 'rebase_ask', 'rebase_start', 'rebase_cancel', 'rebase_cancelled', 'rebase_no_branch', 'rebase_pulling', 'rebase_merged', 'rebase_waiting_resolve', 'rebase_resolver_title', 'rebase_resolver_lead', 'rebase_resolver_file', 'rebase_resolver_main', 'rebase_resolver_branch', 'rebase_resolver_confirm', 'rebase_resolver_cancel', 'rebase_done', 'rebase_line', 'rebase_continue', 'rebase_resolve', 'rebase_abort', 'rebase_abort_ask', 'rebase_aborted', 'rebase_bubble_lead', 'rebase_bubble_stage', 'rebase_bubble_conflicts', 'rebase_bubble_hint', 'rebase_view_files', 'rebase_word_pull', 'rebase_word_merge', 'rebase_word_resolve', 'rebase_word_test', 'rebase_word_push', 'rebase_stage_pull', 'rebase_stage_merge', 'rebase_stage_resolve', 'rebase_stage_push', 'rebase_busy', 'rebase_resolver_all_main', 'rebase_resolver_conflicts', 'rebase_resolver_use_main', 'rebase_resolver_use_branch', 'rebase_resolver_contrib_main', 'rebase_resolver_contrib_branch', 'rebase_resolver_contributions', 'rebase_resolver_contrib_lead', 'rebase_resolver_from_main', 'rebase_resolver_from_branch', 'resolver_open_tip', 'rebase_resolver_all_branch', 'rebase_resolver_cluster', 'run_bar_title', 'run_bar_ready', 'run_bar_run', 'run_bar_stop', 'run_bar_log', 'run_bar_delete', 'run_bar_approve', 'run_bar_cleanup', 'run_bar_running', 'run_bar_ended', 'run_bar_stopped', 'run_bar_no_log', 'run_bar_log_line', 'run_bar_delete_ask', 'run_bar_deleted', 'run_bar_cleanup_ask', 'run_bar_cleanup_done', 'run_bar_started', 'rebase_stage_test', 'rebase_waiting_test', 'merge_release_line', 'merge_notes_title', 'merge_notes_branch_head', 'please_log_in', 'allow_state_on', 'allow_state_off', 'pull_nothing_toast', 'pull_nothing_base_toast', 'repair_note', 'push_ignored_sending', 'rebase_branch_unreadable', 'new_project_introduction', 'existing_code_line', 'core_wait_toast', 'send_cancelled', 'cancel_send_menu', 'pull_click_toast', 'resend_title', 'resend_ask', 'resend_yes', 'resend_no', 'again', 'return_rule', 'helper_get_tip', 'helper_send_tip', 'grey_push_title', 'grey_push_ask_helper', 'grey_push_ask_main', 'grey_pull_title', 'grey_pull_ask_helper', 'grey_pull_ask_main', 'grey_ok', 'grey_cancel', 'flavor_ask_label', 'flavor_introduce_label', 'ask_callout', 'ask_line', 'pull_ask_line', 'quiet_note', 'push_note', 'push_again_note', 'push_again_toast', 'push_card_reason', 'restart_title', 'restart_required', 'restart_button', 'reply_marker', 'reply_none_phrase', 'reply_pull_phrase', 'reply_none_toast', 'reply_pull_line', 'companies_title', 'companies_note', 'company_zip_label', 'company_mic_label', 'company_send_label', 'company_send_tip', 'auto_install_label', 'auto_install_tip', 'company_zip_none_tip', 'rebase_recorded', 'rebase_nothing_changed', 'reset_menu', 'reset_title', 'reset_ask', 'reset_item_request', 'reset_item_files', 'reset_item_record', 'reset_nothing', 'reset_done', 'reset_cancel', 'run_bar_view', 'run_bar_open', 'run_bar_run_tip', 'run_bar_stop_tip', 'run_bar_divider', 'run_bar_approve_ask', 'run_bar_approve_yes', 'run_bar_approve_no', 'run_bar_clear_ask', 'run_bar_clear_yes', 'run_bar_clear_no', 'run_bar_clear_stopped', 'run_failed_title', 'run_failed_text', 'run_bar_view_none', 'title_of_test', 'abort_quiet_label', 'run_bar_params_hint', 'run_bar_params_tip', 'run_bar_params_edit', 'run_bar_params_pick', 'run_bar_params_clear', 'run_bar_params_gone', 'run_bar_log_head_run', 'run_bar_log_head_crash', 'run_bar_log_head_zygote', 'run_bar_log_empty', 'run_bar_opened', 'changed_cluster_line', 'changed_cluster_words', 'rebase_resolver_file_cluster', 'rebase_declined', 'rebase_base_line', 'rebase_versions_line', 'rebase_branch_older', 'sent_copy_kept', 'last_sent_name', 'last_sent_moved', 'core_push_label', 'core_push_tip', 'core_push_bubble', 'core_push_versions', 'core_push_line', 'core_push_note', 'core_push_sent_line', 'core_rides_line', 'base_missing_callout', 'base_missing_tip', 'base_missing_reason', 'base_missing_push_callout', 'rebase_branch_stale', 'rebase_no_record', 'reset_helper_ask', 'reset_helper_done', 'pull_reset_line', 'pull_reset_line_plain', 'pull_reset_done', 'pull_reset_not_asked', 'pull_cancel_menu', 'pull_cancel_done', 'pull_reset_menu', 'push_blocked_tip', 'push_blocked_main_tip', 'push_blocked_main_bubble', 'pull_blocked_tip', 'cancelled_push_title', 'cancelled_push_ask', 'cancelled_push_yes', 'cancelled_push_no', 'cancelled_push_warning', 'pull_menu_reset_title', 'reset_item_declined', 'helper_branch_line', 'helper_main_line', 'helper_get_lead', 'helper_get_line', 'helper_changed_files_lead', 'helper_get_files_note', 'push_core_only_line', 'pull_grey_line', 'pull_grey_why_same', 'pull_grey_why_passed', 'pull_grey_why_nokey', 'log_runs_kept', 'merge_view_nothing', 'pull_request_line', 'merge_view_opened', 'run_bar_review_merge_tip', 'run_bar_review_merge', 'merge_view_go', 'merge_view_binary', 'merge_view_pick', 'merge_view_chose_branch', 'merge_view_chose_main', 'merge_view_head_conflicts', 'merge_view_head_main', 'merge_view_head_branch', 'merge_view_lead', 'merge_view_title', 'run_bar_approve_said_no', 'run_bar_approve_said_yes', 'pull_blocked_request_tip', 'pending_title', 'pending_build_ask', 'pending_pull_ask', 'pending_continue', 'pending_cancel', 'pending_what_push', 'pending_what_request', 'pending_what_pull')}
     except KeyError as error:                                    # Z 2.19.118: a word this program needs is not in the file: the program and its data are from different versions (a half-finished install)
         raise ZygoteError(f'The chatbot texts ({CHATBOT_TEXTS_FILE}) have no {error}: this program and its data file are from different versions. Drop the whole ZIP again.') from error
     except (OSError, ValueError, TypeError) as error:
@@ -1995,6 +2071,17 @@ def set_location_absolute(on):
     save_setting(LOCATION_ABSOLUTE_KEY, bool(on))
 
 
+def chat_folder_code(parts):
+    """Z 2.19.126.51: the ONE place that says whether project-relative path parts name a chat's folder (the workbench's tree, icons and Location line all ask here): downloads/chatbot_<code>,
+    .zygote/chatbots/chatbot_<code>, .zygote/user/chatbots/chatbot_<code>, app_tree/chatbots/chatbot_<code>. The code, else None."""
+    low = [one.lower() for one in parts]
+    shaped = (len(parts) == 2 and low[0] == 'downloads') or (len(parts) == 3 and low[:2] == [DOT, 'chatbots']) or (len(parts) == 4 and low[:3] == [DOT, 'user', 'chatbots']) \
+        or (len(parts) == 3 and low[:2] == ['app_tree', 'chatbots'])
+    if not shaped or not parts[-1].startswith(CHAT_PREFIX):
+        return None
+    return parts[-1][len(CHAT_PREFIX):]
+
+
 def location_words(project, folder, absolute):
     """What the Location line says for the folder the view shows. absolute: the whole path. Not absolute: where the folder is in the workbench: `root` for the project's top folder, else
     `root -> sub -> sub`. A folder outside the project (or no project open) has no place in a workbench: its whole path is shown. No folder at all (the drives): `Computer`."""
@@ -2006,7 +2093,8 @@ def location_words(project, folder, absolute):
     if relative is None:
         return str(folder)
     parts = Path(relative).parts if str(relative) not in ('', '.') else ()
-    return LOCATION_ARROW.join((LOCATION_ROOT,) + tuple(parts))
+    shown = tuple(chat_label(project, chat_folder_code(parts[:at + 1])) if chat_folder_code(parts[:at + 1]) is not None else one for at, one in enumerate(parts))      # Z 2.19.126.51: a chat's folder reads as the chat's friendly name (no prefix, no code)
+    return LOCATION_ARROW.join((LOCATION_ROOT,) + shown)
 
 
 def chatbot_follow(project):
@@ -2060,6 +2148,7 @@ def add_chosen_chatbot(project, url):
     url = clean_chatbot_url(url)
     others = [{'url': one['url'], 'on': False} for one in chatbots(project) if urlparse(one['url']).netloc != urlparse(url).netloc]
     set_chatbots(project, [{'url': url, 'on': True}] + others)
+    remember_last_chatbot(url)                                         # Z 2.19.126.50: the company used last, for a blank session
 
 
 def chat_clues():
@@ -2409,6 +2498,8 @@ def add_helper(project, url, color=0, name=None):
     """A new helper (its own record, no chat address yet: it opens the chatbot's new-chat page). Returns the record. No name given: the next free 'Chatbot helper N'."""
     one = {'id': uuid.uuid4().hex[:8], 'name': name or next_helper_name(project), 'url': '', 'chatbot': url, 'color': color}
     save_helpers(project, helpers(project) + [one])
+    from functional.chat_places import ChatPlaces
+    ChatPlaces(project).ensure()                     # Z 2.19.126.47: the new chat's folders are made when the chat is created
     return one
 
 
@@ -2711,6 +2802,7 @@ def send_words(project, behind, helper=None, again=False):
     gone = behind.get('gone') or []
     if behind['cold']:
         parts.append(texts['cold'])
+        parts.append(existing_code_words(project))               # Z 2.19.126.54: a project made from dropped code says so (nothing when it was not)
     else:
         if behind['core']:
             parts.append(texts['core'].replace('{core}', behind['core'][1] or '?'))
@@ -2833,6 +2925,102 @@ def start_zygote(project, updated=False, chatbot=False):
         subprocess.Popen(['cmd.exe', '/k', bat, '--project', str(project)] + switch, creationflags=subprocess.CREATE_NEW_CONSOLE)
     else:
         subprocess.Popen([bat, '--project', str(project)] + switch, creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=minimized_window())
+
+
+def start_blank_zygote():
+    """Z 2.19.126.53 (pin 1681, approved by Luis 2026-12-07): Project > New starts a whole NEW, empty Zygote (a blank session: its new-project panel opens first) and returns at once. One process per press,
+    started only by that button, never by a timer or a retry; it ends by its own red X. It runs on the Python this Zygote runs on (no batch file), from the installed Zygote's own folder, so the panel's
+    default place is that folder. No project is passed: a project still opens in one window only."""
+    exe = Path(sys.executable)
+    windowed = exe.with_name('pythonw.exe')
+    program = windowed if windowed.is_file() else exe
+    main = ZYGOTE_ROOT / 'app' / 'main.py'
+    if not main.is_file():
+        raise ZygoteError(f'Zygote cannot start another window: {main} is not there.')
+    flags = getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+    subprocess.Popen([str(program), str(main)], cwd=str(ZYGOTE_ROOT), creationflags=flags, close_fds=True)
+
+
+ZIDE_SUFFIX = '_Zide'
+
+
+def dropped_project_place(folder):
+    """Z 2.19.126.53 (pin 1681): a folder dropped on the new-project panel. Returns (the folder it sits in = where the project is made, the project's name). The name is the folder's own; when that
+    name is taken there (it is the dropped folder itself) the project gets `_Zide` added, the pattern the launcher already uses (Parser CPP -> Parser CPP_Zide), so it can never land on the dropped folder.
+    Raises when the name with `_Zide` is taken too (the panel shows it and stays open). A file is refused."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise ZygoteError(f'{folder} is not a folder: drop a folder here.')
+    parent, name = folder.parent, folder.name
+    if not (parent / name).exists():
+        return parent, name
+    name = name + ZIDE_SUFFIX
+    if (parent / name).exists():
+        raise ZygoteError(f'{name} is taken too, next to the folder you dropped. Type another project name.')
+    return parent, name
+
+
+# ---- Z 2.19.126.54: setup folder and env folder for every project; the dropped code held as a ZIP -------------------------------------------
+EXISTING_CODE_REL = 'app_tree/notes/EXISTING_CODE.zip'
+ENV_README = ('# env\n\nThis project\'s OWN Python environment goes here (built by the project\'s setup, on this computer, never committed and never zipped).\n'
+              'A project never installs into the environment of the computer it runs on: whatever it needs is installed in this folder.\n')
+
+
+def give_setup(project):
+    """The project gets the setup folder of this Zygote (app_tree/setup: setup.py and the per-system folders) where it has none; a file the project has is never replaced. Loud when this Zygote has none. Returns the count of files added."""
+    source = ZYGOTE_ROOT / TREE / 'setup'
+    if not source.is_dir():
+        raise ZygoteError(f'This Zygote has no {source}: the setup folder is a required part of it. Deploy it again with Setup ticked in dependencies.json.')
+    target = clean_path(project) / TREE / 'setup'
+    added = 0
+    for item in sorted(source.rglob('*')):
+        if not item.is_file() or '__pycache__' in item.parts or item.suffix.lower() == '.pyc':
+            continue
+        out = target / item.relative_to(source)
+        if out.exists():
+            continue
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(item, out)
+        added += 1
+    return added
+
+
+def give_project_env(project):
+    """The project's own environment folder (app_tree/env), made with a README when it is not there. Its contents are never touched. Returns True when made."""
+    folder = clean_path(project) / TREE / 'env'
+    if folder.is_dir():
+        return False
+    folder.mkdir(parents=True)
+    (folder / 'README.md').write_text(ENV_README, encoding='utf-8')
+    return True
+
+
+def hold_existing_code(project, folder):
+    """A folder dropped on the new-project panel: its files are zipped into the project (EXISTING_CODE.zip, in app_tree/notes) to be sent with the first ZIP. .git and __pycache__ are left out. Loud when the folder is not one or is empty. Returns the file count."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise ZygoteError(f'{folder} is not a folder: the code to hold is a folder.')
+    out = clean_path(project) / EXISTING_CODE_REL
+    out.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for base, dirs, names in os.walk(folder):
+            dirs[:] = sorted(one for one in dirs if one not in ('.git', '__pycache__'))
+            for name in sorted(names):
+                path = Path(base) / name
+                zf.write(path, path.relative_to(folder).as_posix())
+                count += 1
+    if not count:
+        out.unlink()
+        raise ZygoteError(f'{folder} has no files: there is no code to hold.')
+    return count
+
+
+def existing_code_words(project):
+    """The words that go with the first ZIP of a project made from dropped code (empty when it was not)."""
+    if not (clean_path(project) / EXISTING_CODE_REL).is_file():
+        return ''
+    return chatbot_texts()['existing_code_line']
 
 
 def restart_zygote(project, updated=False, chatbot=False):
@@ -4357,6 +4545,8 @@ def adopt_project(project, name):
     kept = start_here.exists()
     if not kept:
         start_here.write_text(start_here_text(project, name, version), encoding='utf-8')
+    give_setup(project)                                            # Z 2.19.126.54: the setup folder and the project's own env folder are part of every project
+    give_project_env(project)
     outer = give_new_look(project)
     return {'outer': outer, 'added': added, 'gitignore_written': ignore_written, 'version': version, 'version_written': version_written, 'start_here': 'kept' if kept else 'written'}
 
@@ -4573,6 +4763,13 @@ def apply_layout(project, add, remove):
     for rel in tree_files_missing(project):                 # Z 2.19.110: a project must end with every standard file (DOCTRINE.md, OPEN_PINS.md ...): a missing one is said loudly
         refused.append(f'{rel} is still missing after the update: it could not be added.')
     return {'done': done, 'refused': refused}
+
+
+def give_optional_folders(project):
+    """Z 2.19.126.52: a NEW project starts with every folder of the standard layout made (the optional ones too: Libs, extras, examples, test_files ...), empty but for Zygote's
+    README note. Untick one in Update project's core to remove it. A folder that is there is left alone. Returns the keys made."""
+    keys = [one['key'] for one in standard_layout() if one['kind'] == 'folder']
+    return keys and apply_layout(project, keys, [])['done']
 
 
 # ---- Contents: read and edit a text file inside Zygote (no process); every Save keeps what was there in zip\edits ----------------
@@ -5130,8 +5327,9 @@ def check_new_project(parent, name):
     return folder
 
 
-def create_project(parent, name, record):
-    """Project > New…: make the folder, give it the Zygote baseline, the license record and (for a standard license) its file. Returns the folder."""
+def create_project(parent, name, record, code=None):
+    """Project > New…: make the folder, give it the Zygote baseline, the license record and (for a standard license) its file. Returns the folder.
+    Z 2.19.126.54: `code` = a folder dropped on the panel: its files are zipped and held in the project (hold_existing_code) for the first send to the chat."""
     folder = check_new_project(parent, name)
     record = dict(record)
     source = record.pop('source', '')                          # a license file found with Browse… in the dialog
@@ -5146,10 +5344,27 @@ def create_project(parent, name, record):
         write_license_file(folder, record)
         copy_icon_set(folder)
         update_core(folder)                                        # the project starts with its own copy of this Zygote: its first open asks nothing
+        give_languages(folder)                                     # Z 2.19.126.52: and its own language files, so a new project can set its languages
+        give_optional_folders(folder)                              # Z 2.19.126.52: every optional folder of the standard layout (Libs, extras, examples, test_files ...) is made, empty
+        if code:
+            hold_existing_code(folder, code)                       # Z 2.19.126.54: the dropped code, zipped, waits in the project for the chat
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)                  # a half-made project is not left behind
         raise
     return clean_path(folder)
+
+
+def give_languages(project):
+    """Z 2.19.126.52: a new project gets its own copy of the installed Zygote's .zygote\\languages (the .lang files), so its languages can be set. Only a project
+    that has none is given them: a project's own language files are never replaced. Loud when this Zygote has none (a deployment without them is broken). Returns the file count."""
+    own = clean_path(project) / DOT / 'languages'
+    source = ZYGOTE_ROOT / DOT / 'languages'
+    if own.is_dir():
+        return 0
+    if not source.is_dir():
+        raise ZygoteError(f'This Zygote has no {source}: the language files are a required part of it. Deploy it again with Languages ticked in dependencies.json.')
+    shutil.copytree(source, own, ignore=shutil.ignore_patterns('__pycache__'))
+    return sum(1 for item in own.iterdir() if item.is_file())
 
 
 # ---- Project history: .zygote\notes\PROJECT_HISTORY.json (travels with the project; dates are inside the data) ---------------------
@@ -5454,7 +5669,7 @@ def can_trash(project, path):
     if is_yellow(project, path) or is_log_file(project, path):
         return True
     rel = project_relative(project, path)
-    return rel != TREE and is_working(project, path) and not is_sacred(rel)
+    return rel != TREE and is_working(project, path) and not is_sacred(rel) and not is_structure_folder(rel)
 
 
 def trash_path(project, path, leftover=False):
@@ -5485,7 +5700,8 @@ def can_create_in(project, folder):
         return False
     if project_relative(project, folder) == '':
         return True
-    return can_trash(project, folder)
+    rel = project_relative(project, folder)
+    return can_trash(project, folder) or (bool(rel) and is_structure_folder(rel) and rel.startswith('app_tree') and is_working(project, folder))      # Z 2.19.126.47: the blue app_tree folders are never trashed, but the person still makes files in them
 
 
 def can_copy(project, path):

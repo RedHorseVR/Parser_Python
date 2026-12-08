@@ -12,11 +12,12 @@ import datetime
 import functools
 import html
 import re
+import shutil
 from pathlib import Path
 
 import shiboken6
 
-from PySide6.QtCore import QCoreApplication, QDir, QEvent, QModelIndex, QPoint, QPointF, QRect, QSize, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QDir, QEvent, QMimeData, QModelIndex, QPoint, QPointF, QRect, QSize, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap, QPixmapCache, QPolygonF, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QListView, QMainWindow, QMenu,
                                QHBoxLayout, QInputDialog, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QToolBar, QToolButton,
@@ -24,8 +25,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 import crashlog
 from functional import core
-from functional import cleanup, languages, restructure, git_tools
+from functional import cleanup, languages, restructure, git_tools, renaming
 from functional.rebuild import Rebuild
+from functional.chat_places import ChatPlaces
 import terminal
 from ui_ux.commit_runner import CommitRunner
 from ui_ux.agents_window import AgentsWindow
@@ -44,7 +46,7 @@ from ui_ux.chatbot_settings import ChatbotSettingsDialog
 from ui_ux.developer_settings import DeveloperSettingsDialog
 from ui_ux.language_editor import LanguageEditor
 from ui_ux.dialogs import serious_question
-from ui_ux.dialogs import AboutDialog, ConfirmProjectDialog, DeployDialog, GitSettingsDialog, HeldFilesDialog, HistoryWindow, IconsDialog, LayoutDialog, SystemCopiesDialog, NewProjectDialog, MakeZipDialog, OpenProjectDialog, PreferencesDialog, ProjectSettingsDialog, RebuildDialog, RevertDialog, TestsDialog, ToolsDialog, CleanupDialog
+from ui_ux.dialogs import NameCardDialog, AboutDialog, ConfirmProjectDialog, DeployDialog, GitSettingsDialog, HeldFilesDialog, HistoryWindow, IconsDialog, LayoutDialog, SystemCopiesDialog, NewProjectDialog, MakeZipDialog, OpenProjectDialog, PreferencesDialog, ProjectSettingsDialog, RebuildDialog, RevertDialog, TestsDialog, ToolsDialog, CleanupDialog
 from ui_ux.lazy_model import LazyModel
 from ui_ux.models import FolderTint, ProjectModel, ProjectOnlyProxy
 from ui_ux.header_place import HeaderPlace
@@ -113,6 +115,9 @@ class MainWindow(QMainWindow):
         self.layout_heading = ('', '')                             # the two top lines of the standard layout panel (set by update_core)
         self.layout_continued = False                              # the person pressed Continue on that panel (the new Zygote may start)
         self.instance = None                                      # the InstanceGuard of this window (one window per project)
+        self.scratch = None                                       # Z 2.19.126.50: the temp folder of a blank session that has not become a project yet (None otherwise)
+        self.dropped_code = None
+        self.new_project_chat = False                             # Z 2.19.126.50: the chat to open is the start of a brand new project (a blank session)
         self.ready_sent = False
         self.launch_folder = Path(launch_folder) if launch_folder else Path.cwd()   # where Zygote was started from
         self.setWindowTitle(core.running_title())                   # Z 2.19.126.8: a review's merged copy names itself from the first moment (the title was blank until a project opened)
@@ -470,6 +475,8 @@ class MainWindow(QMainWindow):
         project = self.menuBar().addMenu('&Project')
         project.setToolTipsVisible(True)
         self.new_project_action = self.add_action(project, '&New…', self.new_project, tip='Creates a new, separate project. The open project stays as it is.')              # Z 2.19.19: first in the menu, above Settings
+        self.clone_action = self.add_action(project, '&Clone project…', self.clone_project, tip='Makes a copy of this project, with a name of its own, beside it, and opens it in its own window.')      # Z 2.19.126.60
+        self.rename_action = self.add_action(project, '&Rename project…', self.rename_project, tip='Changes the name of this project (and, when you tick it, the names of its files).')
         self.open_action = self.add_action(project, '&Open project…', self.choose_project, QKeySequence.Open)
         self.undo_action = self.add_action(project, '&Revert project…', self.revert_project, QKeySequence.Undo)
         project.removeAction(self.undo_action)
@@ -960,6 +967,12 @@ class MainWindow(QMainWindow):
         self.clear_shell_pages()
         self.project = folder
         self.zygote_log.project = folder                         # Z 2.19.126.34: the log picker keeps its last choice in this project
+        places = ChatPlaces(folder)                              # Z 2.19.126.47: the chat tree: old places moved to chatbot_<code>, every missing folder made (the Log says what)
+        made, moved_places = places.ensure()
+        for old, new in moved_places:
+            self.say(f'Moved {old.relative_to(folder).as_posix()} to {new.relative_to(folder).as_posix()}.')
+        if made:
+            self.say(f'Made {len(made)} folder(s) of the chat tree: ' + ', '.join(one.relative_to(folder).as_posix() for one in made[:6]) + (' and more.' if len(made) > 6 else '.'))
         for moved in core.last_sent(folder).migrate_old(folder):  # Z 2.19.126.34: SENT.zip (the old name) becomes LAST_SENT.zip, once, in every chat folder that holds one
             self.say(core.chatbot_texts()['last_sent_moved'].format(old=f'{moved.parent.name}\\SENT.zip'))
         self.project_log.show_project(folder)
@@ -1579,6 +1592,37 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.Accepted:
             self.begin_project(dialog.folder)
 
+    def blank_start(self):
+        """Z 2.19.126.50: Zygote started with no project: a blank session, every time (many may run; a project still opens in one window only). The new-project panel asks first. OK makes the project and
+        opens it here. Dismissed: the window works in a scratch folder (temp) with the chat open, and the first ZIP the chat gives asks where it goes (promote_blank_session). The chat is the company used
+        last, on a new conversation, with the new-project introduction in its box (not sent); a computer with no chat yet gets the chat's own setup page."""
+        answer = self.ask_new_project()
+        if answer is not None:
+            parent, name, record = answer
+            folder = core.create_project(parent, name, record, code=self.dropped_code)
+            self.say(f'Made the project {name}: {folder}')
+            self.begin_project(folder)
+            made = True
+        else:
+            made = False
+            self.scratch = core.make_scratch_project()
+            self.say('No project made yet: this window waits. The first ZIP the chat gives becomes the project.')
+            self.open_project(self.scratch)
+        self.new_project_chat = not made                              # Z 2.19.126.54: a project made in the panel exists: its chat introduces THAT project (with the dropped code when there is some)
+        front = core.last_chatbot()
+        if front and not core.chosen_chatbot(self.project):
+            core.add_chosen_chatbot(self.project, front)
+        self.open_chatbot()
+
+    def is_blank_session(self):
+        """True while this window works in the scratch folder of a blank session."""
+        return self.scratch is not None and self.project is not None and core.clean_path(self.project) == core.clean_path(self.scratch)
+
+    def promote_blank_session(self, zip_path):
+        """The chat of a blank session gave its first ZIP: it becomes a project (the person picks where; cancelling leaves the ZIP in the chat's downloads). The project opens in a window of its own."""
+        self.bring_forward()
+        self.open_zip_as_new_project(zip_path)
+
     def start_here(self):
         """At startup without --project: a folder Zygote already knows opens by itself; any other asks once."""
         if core.is_known_project(self.launch_folder):
@@ -1716,9 +1760,7 @@ class MainWindow(QMainWindow):
         """A trash can of the Chatbot settings, confirmed: the helper's tab or window ends, its record goes (acts at once, no Save)."""
         project = self.need_project()
         panel = self.helper_panels.get(helper_id)
-        if panel is not None:
-            self.hide_helper(panel)
-        core.remove_helper(project, helper_id)
+        self.end_chat(helper_id, panel)
         if self.chatbot_panel is not None:
             self.chatbot_panel.refresh_chatbot_list()
         self.say('Chatbot helper deleted.')
@@ -1796,6 +1838,21 @@ class MainWindow(QMainWindow):
         self.apply_settings(values)
         self.settings_dialog.say_saved('Saved.')
 
+    def move_to_renamed_folder(self, project, name):
+        """The open project's folder gets a new name (the ONE path: Project settings and Project > Rename project): the folder is released, renamed, and the window follows it. Returns the new folder."""
+        self.release_folder()
+        try:
+            new = core.rename_folder(project, name)
+        finally:
+            self.build_models()
+        self.say(f'Renamed the folder to {new}')
+        self.project = new                                    # the same project under its new folder name: what attach keeps of the project being left goes to the new place, never back into the old folder name
+        self.attach(new)
+        self.hold_instance(core.clean_path(new))              # the folder has a new name: so does the single-instance name
+        if getattr(self, 'settings_dialog', None) is not None:
+            self.settings_dialog.folder = new
+        return new
+
     def apply_settings(self, answer):
         """Change the open project's name (and optionally its folder name), its debug box and the runner, entry point and arguments of both modes."""
         project = self.need_project()
@@ -1804,18 +1861,7 @@ class MainWindow(QMainWindow):
         renamed = False
         if answer['rename'] and name != project.name:
             renamed = True
-            self.release_folder()
-            try:
-                new = core.rename_folder(project, name)
-            finally:
-                self.build_models()
-            self.say(f'Renamed the folder to {new}')
-            project = new
-            self.project = project                                # the same project under its new folder name: what attach keeps of the project being left goes to the new place, never back into the old folder name
-            self.attach(project)
-            self.hold_instance(core.clean_path(project))          # the folder has a new name: so does the single-instance name
-            if getattr(self, 'settings_dialog', None) is not None:
-                self.settings_dialog.folder = project
+            project = self.move_to_renamed_folder(project, name)
         core.set_project_name(project, name)
         for mode in core.RUN_MODES:
             run = answer['runs'][mode]
@@ -2361,7 +2407,7 @@ class MainWindow(QMainWindow):
 
     def paste_action(self, menu, folder):
         """Paste into a folder: there only when something was copied and the folder is one the person may make things in."""
-        if self.clipboard_paths and self.project is not None and core.can_create_in(self.project, folder):
+        if self.can_paste() and self.project is not None and core.can_create_in(self.project, folder):
             menu.addSeparator()
             self.add_action(menu, 'Paste', functools.partial(self.paste_into, folder))
 
@@ -2372,7 +2418,7 @@ class MainWindow(QMainWindow):
         for kind, label in (('folder', 'New folder'), ('text', 'New text document'), ('bitmap', 'New bitmap image')):
             self.add_action(menu, label, functools.partial(self.new_item, folder, kind)).setEnabled(allowed)
         menu.addSeparator()
-        self.add_action(menu, 'Paste', functools.partial(self.paste_into, folder)).setEnabled(allowed and bool(self.clipboard_paths))
+        self.add_action(menu, 'Paste', functools.partial(self.paste_into, folder)).setEnabled(allowed and self.can_paste())
         menu.addSeparator()
         self.add_action(menu, 'Refresh', self.reload_views)       # the same as File > Reload: folders, icons and marks are read again
         return menu
@@ -2390,10 +2436,31 @@ class MainWindow(QMainWindow):
     def copy_paths(self, paths):
         copyable = [str(path) for path in paths if self.project is not None and core.can_copy(self.project, path)]
         self.clipboard_paths = copyable
+        self.put_on_system_clipboard(copyable)
         self.say(f'Copied {len(copyable)} item(s): ' + ', '.join(Path(path).name for path in copyable) + '. Right-click a folder or empty space > Paste.' if copyable
                  else 'Nothing copied: the project folder itself cannot be copied.')
 
+    def system_clipboard_paths(self):
+        """Z 2.19.126.56 (pin 1698): the files and folders the system clipboard holds (copied in Explorer or in Zygote's own Copy): the paths that exist, in order."""
+        mime = QApplication.clipboard().mimeData()
+        if mime is None or not mime.hasUrls():
+            return []
+        return [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile() and Path(url.toLocalFile()).exists()]
+
+    def put_on_system_clipboard(self, paths):
+        """Copy in the workbench also puts the items on the system clipboard, so Explorer can paste them (files go back and forth in both directions)."""
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+        QApplication.clipboard().setMimeData(mime)
+
+    def can_paste(self):
+        return bool(self.clipboard_paths) or bool(self.system_clipboard_paths())
+
     def paste_into(self, folder):
+        outside = self.system_clipboard_paths()
+        if outside and not (self.clipboard_paths and [str(path) for path in outside] == list(self.clipboard_paths)):
+            self.drop_copy_in(outside, str(folder))                  # copied outside Zygote: the same one question as a drop (names taken: overwrite or make a copy)
+            return
         made = core.copy_into(self.need_project(), self.clipboard_paths, folder)
         self.say(f'Pasted {len(made)} item(s) into {Path(folder).name}: ' + ', '.join(path.name for path in made))
         self.icon_model.reload(str(folder))
@@ -2625,20 +2692,102 @@ class MainWindow(QMainWindow):
             self.say('External console: this system has no terminal Zygote knows; running in the Console tab instead.')
         return self.run_in_console(core.command_shell_words(line), tool['name'])
 
-    def ask_new_project(self):
-        """The Project > New dialog: (parent folder, name, license record) or None. Tests replace this."""
-        base = Path(self.project).parent if self.project is not None else Path.home()
-        dialog = NewProjectDialog(base, self)
+    # ---- Project > Clone project, Project > Rename project (Z 2.19.126.60) -----------------------------------------------------------------
+    def ask_clone(self, project):
+        """The clone card: (name, change the file names too) or None. Tests replace this."""
+        dialog = NameCardDialog('Zygote — clone project', f'Clone {core.project_name(project)}? It is made beside it, with the name:', renaming.default_clone_name(project), self)
         return dialog.values() if dialog.exec() == QDialog.Accepted else None
 
+    def ask_rename_card(self, project):
+        """The rename card: (name, change the file names too) or None. Tests replace this."""
+        dialog = NameCardDialog('Zygote — rename project', 'The project\'s new name:', core.project_name(project), self)
+        return dialog.values() if dialog.exec() == QDialog.Accepted else None
+
+    def ask_name_changes(self, plan):
+        """The list of what the name change would do, shown BEFORE anything is written: True = go on. Tests replace this."""
+        box = QMessageBox(self)
+        box.setWindowTitle('Zygote — names that will change')
+        box.setText(f'{len(plan.renames)} file or folder name(s) and {len(plan.edits)} file(s) with references will change. Nothing else inside any file changes.')
+        box.setDetailedText('\n'.join(plan.lines()))
+        go = box.addButton('Change them', QMessageBox.AcceptRole)
+        box.addButton('Cancel', QMessageBox.RejectRole)
+        box.exec()
+        return box.clickedButton() is go
+
+    def clone_project(self):
+        """Project > Clone project: a copy beside the parent with its own name (and, when ticked, its file names), opened in its own window. Returns the folder, or None."""
+        project = self.need_project()
+        answer = self.ask_clone(project)
+        if answer is None:
+            self.say('Cancelled: no clone made')
+            return None
+        name, files = answer
+        folder = renaming.clone_project(project, name)
+        if files:
+            plan = renaming.make_plan(folder, core.project_name(project), name)
+            if not plan.is_empty():
+                if not self.ask_name_changes(plan):
+                    shutil.rmtree(folder, ignore_errors=True)
+                    self.say('Cancelled: no clone made')
+                    return None
+                renaming.apply_plan(folder, plan)
+        self.say(f'Cloned {core.project_name(project)} as {name}: {folder}')
+        self.open_in_own_window(folder)
+        return folder
+
+    def rename_project(self):
+        """Project > Rename project: the same name-change path as the clone, on the open project: the name, its version's prefix, its folder and (when ticked) the names of its files."""
+        project = self.need_project()
+        old = core.project_name(project)
+        answer = self.ask_rename_card(project)
+        if answer is None:
+            self.say('Cancelled: the project is not renamed')
+            return False
+        name, files = answer
+        plan = renaming.make_plan(project, old, name) if files else renaming.NamePlan()
+        if not plan.is_empty() and not self.ask_name_changes(plan):
+            self.say('Cancelled: the project is not renamed')
+            return False
+        if plan.renames:
+            self.release_folder()                                  # nothing holds a file that is renamed
+        try:
+            renaming.apply_plan(project, plan)
+        finally:
+            self.build_models()
+        core.set_project_name(project, name)
+        renaming.rename_version(project, name)
+        if name != project.name:
+            problem = core.folder_rename_problem(project, name)
+            if problem:
+                self.say(f'The folder keeps its name: {problem[1]}')
+            else:
+                project = self.move_to_renamed_folder(project, name)
+        self.refresh()
+        self.say(f'The project is now called {name}.')
+        self.stamp_shortcut()
+        return True
+
+    def ask_new_project(self):
+        """The Project > New dialog: (parent folder, name, license record) or None. Tests replace this."""
+        base = Path(self.project).parent if self.project is not None else self.launch_folder       # Z 2.19.126.53: a window with no project offers the folder Zygote was started from
+        dialog = NewProjectDialog(base, self)
+        accepted = dialog.exec() == QDialog.Accepted
+        self.dropped_code = dialog.dropped if accepted else None          # Z 2.19.126.54: the folder dropped on the panel (None when nothing was dropped)
+        return dialog.values() if accepted else None
+
     def new_project(self):
-        """Project > New…: make the folder with the Zygote structure and the license, then open it: here when no project is open, else in a window of its own."""
+        """Project > New…: with a project open it starts a whole NEW, empty Zygote and returns at once (Z 2.19.126.53; the new window asks the questions: one process per press, no timer). With no
+        project open (a blank window) the panel is asked here: make the folder with the Zygote structure and the license, then open it."""
+        if self.project is not None and not self.is_blank_session():
+            core.start_blank_zygote()
+            self.say('A new Zygote window is opening. Fill in its panel, or close it.')
+            return None
         answer = self.ask_new_project()
         if answer is None:
             self.say('Cancelled: no project made')
             return None
         parent, name, record = answer
-        folder = core.create_project(parent, name, record)
+        folder = core.create_project(parent, name, record, code=self.dropped_code)
         self.say(f'Made the project {name}: {folder}')
         if self.project is None:
             self.begin_project(folder)
@@ -2822,6 +2971,7 @@ class MainWindow(QMainWindow):
             if kept:
                 self.console.set_text_size(kept)
             self.console.finished.connect(self.console_finished)
+            self.console.send_wanted.connect(functools.partial(self.send_terminal_to_main, 'Console'))
             self.console_split.insertWidget(0, self.console)
             self.console.setAcceptDrops(True)
             self.console_drop = DropToCode(self.console)           # a text file dragged from the folder view onto the console opens the code window
@@ -3158,6 +3308,7 @@ class MainWindow(QMainWindow):
         project = self.need_project()
         view = self.terminal_factory(parent=page)
         view.finished.connect(functools.partial(self.shell_finished, page))
+        view.send_wanted.connect(functools.partial(self.send_terminal_to_main, self.bottom_tabs.tabText(self.bottom_tabs.indexOf(page))))
         page.show_view(view)
         try:
             view.start(core.shell_command(), project)
@@ -3266,6 +3417,7 @@ class MainWindow(QMainWindow):
             self.bottom_tabs.set_color(page, at)
             if not isinstance(page, ShellPage):
                 core.update_helper(self.project, page.helper, color=at)
+                self.refresh_chat_looks()                         # Z 2.19.126.51: the folder takes the new colour at once
         else:
             raise core.ZygoteError(f'Unknown tab menu choice: {choice!r}')
 
@@ -3329,6 +3481,12 @@ class MainWindow(QMainWindow):
             self.chatbot_panel.close_for_zygote()                # the web engine's helper processes end with it; the project keeps "open" for the next start
         if self.instance is not None:
             self.instance.release()                           # a second start must not find a window that is closing
+        if self.scratch is not None:
+            folder, self.scratch = self.scratch, None
+            try:
+                core.remove_scratch_project(folder)           # Z 2.19.126.50: the folder of a blank session goes with its window
+            except (OSError, core.ZygoteError) as error:
+                self.say(f'The folder of this blank session could not be removed ({folder}): {error}. It is in the temp folder: delete it by hand.')
         super().closeEvent(event)
 
     def ask_overwrite(self, dest):
@@ -3878,6 +4036,8 @@ class MainWindow(QMainWindow):
         if panel is not None:
             panel.close_for_zygote()                             # the panel of another project: it ends first (its project still counts it as open)
         panel = ChatbotPanel(self, project, chosen)
+        panel.new_project = self.new_project_chat                     # Z 2.19.126.50: a blank session's chat introduces a brand new project
+        panel.hello_due = panel.new_project and bool(chosen)
         panel.heard.connect(self.chatbot_heard)
         panel.log_line.connect(self.say)
         panel.changed_files.connect(lambda rows, shown=project: self.guarded(lambda: self.debugger.show_changed(shown, rows)))
@@ -4048,6 +4208,7 @@ class MainWindow(QMainWindow):
         text = core.helper_full_name(text) if text.strip() else ''
         try:
             core.update_helper(self.project, page.helper, name=text)
+            self.refresh_chat_looks()                             # Z 2.19.126.51: the folder shows the new name at once
         except core.ZygoteError as error:
             kept = core.helper_full_name((core.helper_record(self.project, page.helper) or {}).get('name', core.HELPER_DEFAULT_NAME))
             at = self.bottom_tabs.indexOf(page)
@@ -4115,12 +4276,34 @@ class MainWindow(QMainWindow):
         """Delete chatbot (a helper's right-click): the helper's tab ends and Zygote's record of it is deleted (the chat stays on the chatbot's site). Asks first."""
         if not self.ask_remove_helper(self.name_of_helper(panel)):
             return
-        helper_id = panel.helper
-        self.hide_helper(panel)
-        core.remove_helper(self.project, helper_id)
+        self.end_chat(panel.helper, panel)
         dialog = getattr(self, 'chatbot_settings_dialog', None)
         if dialog is not None:
             dialog.refresh_helpers()                               # Z 2.19.98: an open Chatbot settings panel shows the helpers that are left
+
+    def end_chat(self, helper_id, panel):
+        """The ONE end of a chat (Delete chatbot in the tab menu and the trash can of the Chatbot settings): its tab ends, its record goes, its folder leaves all four places (functional/chat_places.py), and
+        the second guard asks about its downloads. The friendly name is read before the record goes."""
+        label = core.chat_label(self.project, helper_id)
+        keep = not self.ask_delete_downloads(label)
+        if panel is not None:
+            self.hide_helper(panel)
+        core.remove_helper(self.project, helper_id)
+        from functional.chat_places import ChatPlaces
+        for line in ChatPlaces(self.project).remove(helper_id, 'keep' if keep else 'delete', label):
+            self.say(f'Chat {label} deleted: {line}')
+        self.refresh_chat_looks()
+
+    def ask_delete_downloads(self, label):
+        """The second guard of Delete chatbot: True = delete the chat's downloads too; No keeps them (the folder is renamed with the chat's name and the date and time, and is no longer Zygote's). Tests replace this."""
+        return QMessageBox.question(self, 'Zygote', f'Delete the downloads of "{label}" too?\n\nNo keeps them: the folder is renamed {label}_<date and time> and you delete it by hand when you like.') == QMessageBox.Yes
+
+    def refresh_chat_looks(self):
+        """Z 2.19.126.51: a chat's folder name and colour change at once (a rename, a new colour, a deleted chat): the workbench draws its names again."""
+        if self.project is None:
+            return
+        for model in (self.tree_model, self.icon_model):
+            model.set_held(model.held)
 
     def ask_remove_helper(self, name):
         """True = remove it. Tests replace this."""
@@ -4159,6 +4342,20 @@ class MainWindow(QMainWindow):
             raise core.ZygoteError('The main chatbot is not open: open it first, then press Send handoff again.')
         primary.attach_file(Path(path), f'{core.helper_short_name(helper_panel.helper_name())} sending to {core.helper_short_name(core.primary_name(self.project))}: HANDOFF attached', True)      # Z 2.19.104: the envelope's words
         helper_panel.handoff_sent(Path(path))
+
+    def send_terminal_to_main(self, name, text):
+        """Z 2.19.126.56: right-click > Send to Main in the Console or a shell: the text (the selection, else the whole screen) is attached to the MAIN chat with one short line."""
+        if not text.strip():
+            self.say(f'{name}: nothing to send (the screen is empty).')
+            return
+        primary = self.chatbot_panel
+        if primary is None:
+            raise core.ZygoteError('The main chatbot is not open: open it first, then use Send to Main again.')
+        folder = core.downloads_folder(self.project)
+        folder.mkdir(parents=True, exist_ok=True)
+        carrier = folder / 'terminal_text.txt'
+        carrier.write_text(text + '\n', encoding='utf-8')
+        primary.attach_file(carrier, f'Text from the {name} tab attached', False)
 
     def send_page_to_primary(self, panel, path, line):
         """Z 2.19.107: Send page: the scrubbed capture is attached to the MAIN chat with one short line (the file stays: it is the kept copy)."""

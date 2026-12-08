@@ -2,6 +2,7 @@
 termqt draws the screen and turns keys into terminal input; the program side is OUR `pty_io` (termqt's own Windows process layer
 uses the older winpty backend and has no working folder, so it is not used)."""
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QApplication, QMenu
 from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QScrollBar
 
@@ -93,6 +94,55 @@ def make_screen_class():
             painter.end()
             self._painter_lock.unlock()
 
+        def selected_text(self):
+            return self._get_selected_text_rstrip() if self.get_selection()[0] else ''
+
+        def copy_selected(self):
+            """Copy the selected text to the clipboard. False when nothing is selected."""
+            text = self.selected_text()
+            if text:
+                QApplication.clipboard().setText(text)
+            return bool(text)
+
+        def paste_clipboard(self):
+            """Type the clipboard's text into the program."""
+            text = QApplication.clipboard().text()
+            if text:
+                self.input(text.replace('\r\n', '\n').replace('\n', '\r').encode('utf-8'))
+
+        def keyPressEvent(self, event):
+            """Ctrl+C with text selected copies it (without a selection it still interrupts the program); Ctrl+V pastes."""
+            if event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_C and self.copy_selected():
+                return
+            if event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_V:
+                self.paste_clipboard()
+                return
+            super().keyPressEvent(event)
+
+        def build_menu(self):
+            """The right-click menu: Copy (on while text is selected), Copy All, Paste, Send to Main (the selection, else the whole screen). Returns (menu, {name: action})."""
+            menu = QMenu(self)
+            actions = {}
+            for name, enabled in (('Copy', bool(self.selected_text())), ('Copy All', True), ('Paste', bool(QApplication.clipboard().text())), ('Send to Main', True)):
+                actions[name] = menu.addAction(name)
+                actions[name].setEnabled(enabled)
+            return menu, actions
+
+        def _show_context_menu(self, position):
+            """termqt calls this on a right-click release (it has its own menu with Copy and Copy All only: this replaces it)."""
+            menu, actions = self.build_menu()
+            chosen = menu.exec(self.mapToGlobal(position))
+            if chosen is actions['Copy']:
+                self.copy_selected()
+            elif chosen is actions['Copy All']:
+                self._copy_all()
+            elif chosen is actions['Paste']:
+                self.paste_clipboard()
+            elif chosen is actions['Send to Main'] and self.send_callback is not None:
+                self.send_callback(self.selected_text() or self._get_all_text_rstrip())
+
+        send_callback = None
+
         def begin_below_text(self, gap=1):
             """A new program starts under what is printed: the cursor goes to the first column, `gap` blank lines below the last line that has
             text, whatever the window did in between (stop, resize). Without this the cursor stayed where the old program left it."""
@@ -146,6 +196,7 @@ class View(TerminalView):
         super().__init__(parent)
         self.screen = make_screen_class()(200, 80, font_size=11)
         self.screen.stdin_callback = self.to_program
+        self.screen.send_callback = self.send_wanted.emit
         self.setFocusProxy(self.screen)                              # focusing the view (the window does) puts the cursor in the shell
         self.screen.resize_callback = self.resized
         self.scroll_bar = QScrollBar(Qt.Vertical)                   # termqt keeps it in step with the screen (scroll-back, wheel, drag)

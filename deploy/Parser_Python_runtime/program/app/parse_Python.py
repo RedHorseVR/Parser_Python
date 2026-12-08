@@ -1,8 +1,8 @@
 r"""parse_Python - a Python file in, a flow code file out, and a check that the flow file says the same thing.
 	python app\parse_Python.py <file.py>           parse, print, stop
 	python app\parse_Python.py --open <file.py>    the same, then open the flow file the way the system opens it (a perfect parse only)
-	python app\parse_Python.py <file.py> --no-combine       the combine is ON by default (0.9.0): every run of two or more set, process, output or event rows, in any mix, is wrapped in an inline box; this switches it off
-	python app\parse_Python.py <file.py> --combine [types]   choose the types (none named: set, process, output, event)
+	python app\parse_Python.py <file.py> --no-combine       the combine is ON by default (0.9.0): every run of two or more set or process row, in any mix, is wrapped in an inline box; this switches it off
+	python app\parse_Python.py <file.py> --combine [types]   choose the types (none named: set, process; output and event only when named)
 	python app\parse_Python.py --version           print the version and stop
 1. Black writes the source in one shape (in memory: the file you give is never changed).
 2. The AST of that text is walked once and written as rows: <file.py>.vfc, next to the file (PyToFlow). If that file is already there it is overwritten with no question (Stamp.py: a flow file edited after VFlow's last export is kept first as <file.py>.bak.vfc).

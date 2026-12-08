@@ -6,7 +6,7 @@ folder or a build ZIP); it never reaches the recycle bin."""
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QRect, Qt, Signal
-from PySide6.QtGui import QCursor, QImage, QPixmap
+from PySide6.QtGui import QCursor, QFont, QFontMetrics, QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QListView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTreeView
 
 from ui_ux.lazy_model import PATHS_FORMAT
@@ -100,6 +100,18 @@ class HeldDelegate(QStyledItemDelegate):
 
 class FullNameDelegate(HeldDelegate):
     """The icon view cuts a long name with … . The item that is selected shows its whole name instead, wrapped inside its own highlight (the way Explorer does)."""
+
+    FONT_STEP = 1.5                                                 # Z 2.19.126.48 (pin 1656): the icon view's names are this many points smaller than the list's, so more of a name shows
+
+    def initStyleOption(self, option, index):
+        """Z 2.19.126.48: in the icon view (the name under the icon) every name is a little smaller and wraps onto more lines instead of being cut to its first letters; the tooltip (the model's) still shows the whole name."""
+        super().initStyleOption(option, index)
+        if option.decorationPosition == QStyleOptionViewItem.Top:
+            font = QFont(option.font)
+            font.setPointSizeF(max(6.0, font.pointSizeF() - self.FONT_STEP))
+            option.font = font
+            option.fontMetrics = QFontMetrics(font)
+            option.features |= QStyleOptionViewItem.WrapText
 
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)

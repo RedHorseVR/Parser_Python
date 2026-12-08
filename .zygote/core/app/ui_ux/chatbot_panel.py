@@ -34,7 +34,6 @@ from functional import clues, merge_test, page_parser, page_scrub, rebase
 from ui_ux.card_finder import CardFinder
 from ui_ux.run_bar import RunBar
 from ui_ux.word_hold import WordHold
-from ui_ux.wait_cursor import WaitCursor
 from ui_ux.resolver_dialog import ResolverDialog
 from ui_ux.merge_view import MergeView
 from ui_ux.card_overlay import CardOverlay
@@ -1174,6 +1173,7 @@ class ChatbotPanel(TabColored):
         self.buttons = ChatButtons(self)                      # Z 2.19.125: the one owner of the push and pull buttons (made first: everything below may ask it)
         self.card_version = None                           # the version on the chat's newest ZIP card (the page tells it), None when there is no card
         self.hello_due = False                             # a new chatbot was connected: the hello is typed once its page has loaded
+        self.new_project = False                           # Z 2.19.126.50: this chat is the start of a brand new project (a blank session): its introduction is the new-project one
         self.once_send = False                             # Z 2.19.108: This time only: Return is pressed for this one ZIP whatever Auto send says
         self.was_behind = False                            # the Update core light was yellow at the last look (its clearing says Updated, once)
         self.typing_why = ''                               # why the last typing into the page failed (the page says; for the Log)
@@ -1316,7 +1316,7 @@ class ChatbotPanel(TabColored):
         self.handoff_button.setContextMenuPolicy(Qt.CustomContextMenu)
         self.handoff_button.customContextMenuRequested.connect(self.handoff_menu)
         self.send_reason_told = None                          # the reason Send ZIP was last lit for (None: not looked at yet, so the first look is silent)
-        self.wait = WaitCursor()                              # Z 2.19.126.46: Push CORE's spinner (the wait cursor): held at the press, released whenever `sending` becomes None
+        self.core_toast = False                               # Z 2.19.126.48: the 'Please wait, loading core' toast of Push CORE is on the screen (it goes when `sending` becomes None)
         self.sending = None                                   # the ZIP Send ZIP is giving the page now (None: not sending)
         self.journal_versions = core.chat_event_cards(self.project, self.helper, self.url)      # Z 2.19.124.4: what the chat's event log (a file of events, never of chat text) says this chat showed before: used only when the page shows no card
         self.events = []                                      # the events of this session, in memory (the same lines the log file holds)
@@ -1452,8 +1452,8 @@ class ChatbotPanel(TabColored):
         self.show_page(self.setup)
 
     def open_downloads(self):
-        """Right-click > Open Downloads folder: the project's downloads folder (made if it is not there yet) in the file manager."""
-        folder = core.downloads_folder(self.project)
+        """Right-click > Open Downloads folder: THIS chat's own folder in downloads (downloads/chatbot_<code>, made if it is not there yet) in the workbench. Z 2.19.126.49: it used to open the root downloads."""
+        folder = core.chat_folder(self.project, self.helper)
         folder.mkdir(parents=True, exist_ok=True)
         self.main.show_folder_in_workbench(folder)                  # Z 2.19.109: Zygote's own file view, not the system's file manager
 
@@ -1519,6 +1519,11 @@ class ChatbotPanel(TabColored):
     def show_changed_files(self, _position=None):
         """Right click on Send ZIP: every file the chat is behind in (the same comparison as the count in the bubble) as a list in the code window. Z 2.19.116: while a push request is saved,
         the menu is Continue / Resolve conflicts / Abort instead. Z 2.19.126.5: on a helper's yellow Push request the menu is View files / Continue / Abort (request_menu)."""
+        if self.sending is not None and not self.zip_given:             # Z 2.19.126.48: a send that is not over: the one item is the way out
+            menu = QMenu(self)
+            menu.addAction(core.chatbot_texts()['cancel_send_menu'], self.cancel_send)
+            menu.exec(self.send_button.mapToGlobal(_position) if _position is not None else self.send_button.mapToGlobal(self.send_button.rect().center()))
+            return
         actions = self.request_menu() if self.helper and self.buttons.request_due() else []
         yellow = self.send_button.property('ready') == 'true'
         if yellow or self.helper:
@@ -1951,10 +1956,34 @@ class ChatbotPanel(TabColored):
 
     @sending.setter
     def sending(self, path):
-        """Z 2.19.126.46: the one place a send ends is `sending` becoming None: the spinner goes with it."""
+        """Z 2.19.126.48: the one place a send ends is `sending` becoming None: the Push CORE toast goes with it."""
         self.sending_path = path
         if path is None:
-            self.wait.release()
+            self.end_core_toast()
+
+    def show_core_toast(self):
+        """Z 2.19.126.48 (pin 1655): 'Please wait, loading core' over the window the chat is in, held (no clock) until the send ends or is cancelled. Called at the press and again at every press while the send is not over: it only
+        shows the toast again."""
+        self.core_toast = True
+        self.main.show_toast(core.chatbot_texts()['core_wait_toast'], hold=True, over=self.window())
+
+    def end_core_toast(self):
+        if self.core_toast:
+            self.core_toast = False
+            self.main.close_toast()
+
+    def cancel_send(self):
+        """Z 2.19.126.48: the way out of a send that is stuck (right-click on the push button while a send is not over): the send ends here, the wait toast goes, the words that wait for the page's box are dropped. The copy staged for
+        this send (LAST_SENT_PENDING.zip) is never made the saved copy: only a confirmed send does that, so nothing is recorded as sent."""
+        name = self.sending.name if self.sending is not None else ''
+        self.waiting_for_box = False
+        self.after_typing = None
+        self.once_send = False
+        self.rebase_sending = False
+        self.zip_given = True                                 # the state before any press
+        self.sending = None
+        self.refresh_send_light()
+        self.say(core.chatbot_texts()['send_cancelled'].format(name=name))
 
     def send_is_repeat(self):
         return self.buttons.is_repeat()
@@ -1985,11 +2014,11 @@ class ChatbotPanel(TabColored):
         """Z 2.19.126.35, Push CORE: gives the chat the project's core and NOTHING else. The ZIP is made by core.make_core_zip (only names under .zygote/core can get in; nothing but the ZIP is written) and goes
         through the one send path (send_file) like every other ZIP, for Main and every helper. The chat's saved copy becomes its old copy with only the core replaced (LastSent.stage_core), when the send is confirmed."""
         texts = core.chatbot_texts()
-        self.wait.hold()                                    # Z 2.19.126.46: the spinner shows first, then the core ZIP is made
+        self.show_core_toast()                              # Z 2.19.126.48: the toast shows first (painted at once), then the core ZIP is made
         try:
             names = core.make_core_zip(self.project)
         except core.ZygoteError as problem:
-            self.wait.release()
+            self.end_core_toast()
             self.say(str(problem))
             return
         self.zip_given = False
@@ -1998,7 +2027,7 @@ class ChatbotPanel(TabColored):
         if self.send_file(core.core_zip_path(self.project), words, core_only=True):
             self.say(texts['core_push_sent_line'].format(name=self.bubble_name(), count=len(names)))
         else:
-            self.wait.release()
+            self.end_core_toast()
 
     def send_file(self, path, words, core_only=False):
         """The one place a ZIP and its line go to the chat (Send ZIP and the push request both end here). Z 2.19.126.34: the send is GATED: a proven copy of the ZIP is saved first (LAST_SENT_PENDING.zip, checked
@@ -2098,7 +2127,11 @@ class ChatbotPanel(TabColored):
                 self.say(texts['rebase_no_branch'].format(name=self.name_label.text()))
                 self.show_nothing_to_merge()
                 return
-            result = rebase.plan(self.project, self.helper, branch)
+            try:
+                result = rebase.plan(self.project, self.helper, branch)
+            except core.ZygoteError as problem:                                # Z 2.19.126.49: a file called BRANCH.zip that is not a build ZIP (a leftover) is said loud, put in the recycle bin and the request ends: the button is never left stuck on Merging
+                self.branch_unreadable(branch, problem)
+                return
             if result['stale']:                                                # Z 2.19.126.15: a ZIP left from before the last send holds none of the chat's work: nothing to merge, the push goes on
                 self.say(texts['rebase_branch_stale'].format(name=self.name_label.text(), branch=result['version'], sent=result['sent_core']))
                 self.show_nothing_to_merge()
@@ -2124,6 +2157,14 @@ class ChatbotPanel(TabColored):
             return
         if found['stage'] == 'push':
             self.rebase_push()
+
+    def branch_unreadable(self, branch, problem):
+        """Z 2.19.126.49: the saved branch copy cannot be read (not a build ZIP, damaged). It is not the chat's work, so it goes to the project's recycle bin (nothing is deleted), the push request ends and the
+        buttons go back to what they were: a next push request finds no branch and says so, the way a chat that returned nothing does."""
+        slot = core.trash_path(self.project, branch, leftover=True)
+        rebase.clear_state(self.project, self.helper)
+        self.say(core.chatbot_texts()['rebase_branch_unreadable'].format(name=core.helper_short_name(self.name_label.text()), problem=str(problem), slot=slot.name))
+        self.refresh_send_light()
 
     def rebase_resolve(self):
         """The resolver: opened as a window that stays beside the rest of Zygote (not modal). Confirm saves the choices and the push goes on (resolver_answered); Not now leaves the push request saved at this
@@ -2795,7 +2836,13 @@ class ChatbotPanel(TabColored):
 
     def read_page(self, then):
         """The page's HTML goes to the page parser (functional/page_parser.py); then(summary) is told what it sees."""
-        self.page.toHtml(lambda html: then(page_parser.read_page(html)))
+        self.page.toHtml(functools.partial(self.page_read_answer, then))
+
+    def page_read_answer(self, then, html):
+        """Z 2.19.126.55 (pin 1695): the page's HTML arrives later; when the page is gone by then (shutdown, restart, a closed panel) nothing is called on it. Before this the Pull light drew on a deleted page and raised 'ChatbotPage already deleted'."""
+        if self.shut or not shiboken6.isValid(self.page):
+            return
+        then(page_parser.read_page(html))
 
     def send_page(self):
         """Right-click > Send page to Main (Z 2.19.107). The page script reads what the person SEES (no scripts, no hidden parts, a short list of attributes); Python removes secrets and keeps the last
@@ -2876,7 +2923,11 @@ class ChatbotPanel(TabColored):
     def introduce(self):
         """The hello and the introduction go into the page's box, to be read (right-click: Introduce Zygote)."""
         texts = core.chatbot_texts()
-        self.type_words(f'{texts["hello"]} {texts["introduction"]}', self.introduced_typed)
+        self.type_words(f'{texts["hello"]} {self.introduction_words(texts)}', self.introduced_typed)
+
+    def introduction_words(self, texts):
+        """Z 2.19.126.50: the words of the introduction: the new-project one in a blank session (nothing is sent yet, no project exists), else the project's."""
+        return texts['new_project_introduction'] if self.new_project else texts['introduction']
 
     def introduced_typed(self, typed):
         self.say('The hello and the introduction are in the page\'s box: read them and press Send.' if typed else f'The page has no box for the introduction. {NO_BOX_HINT}')
@@ -2905,7 +2956,7 @@ class ChatbotPanel(TabColored):
         if not host:
             return
         texts = core.chatbot_texts()
-        self.type_words(f'{texts["hello"]} {texts["introduction"]}', self.first_typed, host=host, wait=True)
+        self.type_words(f'{texts["hello"]} {self.introduction_words(texts)}', self.first_typed, host=host, wait=True)
 
     def first_typed(self, typed):
         if typed:
@@ -3056,7 +3107,12 @@ class ChatbotPanel(TabColored):
 
     # ---- Build ZIP ----------------------------------------------------------------------------------------------------------
     def build_mode(self):
-        """Build ZIP: one press stops the voice conversation (when the page's stop control is found), types the words into the page's box and presses Enter."""
+        """Build ZIP: one press stops the voice conversation (when the page's stop control is found), types the words into the page's box and presses Enter.
+        Z 2.19.126.57: with a Push ZIP, a Push request or a Pull ZIP waiting it first says so and lets you continue (nothing is restricted)."""
+        waiting = self.buttons.pending_words()
+        if waiting and not self.ask_pending(core.chatbot_texts()['pending_build_ask'].format(what=waiting)):
+            self.say('Build ZIP cancelled: ' + waiting + '.')
+            return
         self.view.setFocus()
         self.working.emit(f'{BUILD_MODE_LABEL}: working ... (the page is being told to stop and send)')
         script = BUILD_MODE_SCRIPT.replace('__CONFIG__', json.dumps(self.finder_config('stop', 'press'))).replace('__TEXT__', json.dumps(BUILD_MODE_TEXT))
@@ -3066,6 +3122,17 @@ class ChatbotPanel(TabColored):
         """What the page's finder gets: the clues of data\\chat_clues.json for this kind of control, and what to do with the match (highlight or press)."""
         clues = core.chat_clues()
         return {'kind': kind, 'act': act, 'spec': clues['kinds'].get(kind), 'press_at': clues['press_at']}
+
+    def ask_pending(self, words):
+        """The warning before an action that could leave pending changes behind: True = continue. Tests replace this."""
+        texts = core.chatbot_texts()
+        box = QMessageBox(self)
+        box.setWindowTitle(texts['pending_title'])
+        box.setText(words)
+        go = box.addButton(texts['pending_continue'], QMessageBox.AcceptRole)
+        box.addButton(texts['pending_cancel'], QMessageBox.RejectRole)
+        box.exec()
+        return box.clickedButton() is go
 
     def build_mode_done(self, found):
         """The page's answer: ONE toast tells the whole result (it replaces the held "working" toast). A stop control that was not found is said in the same toast."""
@@ -3142,6 +3209,9 @@ class ChatbotPanel(TabColored):
             before, now = core.keep_branch_zip(self.project, self.helper, path)
             texts = core.chatbot_texts()
             self.log_line.emit((texts['branch_replaced'] if before else texts['branch_kept']).format(name=self.name_label.text(), old=before or '', new=now or '?'))
+        if not self.helper and self.main.is_blank_session():                   # Z 2.19.126.50: the first ZIP of a blank session: it becomes the project (the person is asked where; nothing is made before)
+            self.main.promote_blank_session(path)
+            return
         self.waiting = path
         self.base_pulled = True                                                # Z 2.19.126.34: the chat's ZIP arrived: the lit Pull of a missing LAST_SENT.zip is done
         if self.helper:
@@ -3404,7 +3474,7 @@ class ChatbotPanel(TabColored):
         state = state or {}
         self.card_overlay.show_rects(state.get('rects') or [], state.get('w') or 1, state.get('h') or 1)
         rects = state.get('rects') or []
-        shape = [(one.get('v'), one.get('x'), one.get('y'), one.get('w'), one.get('h')) for one in rects]
+        shape = [one.get('v') for one in rects]                               # Z 2.19.126.49: only a change of WHICH cards are outlined is a line (a move of a few pixels was most of the project log)
         if state.get('why') != 'scroll' and shape != self.rects_told:
             self.rects_told = shape
             self.note_event('card_rects', why=state.get('why'), count=len(rects), rects=';'.join(f"{one.get('v')}@{one.get('x')},{one.get('y')},{one.get('w')}x{one.get('h')}" for one in rects), chat=core.chat_event_key(self.page_address()))
@@ -3537,6 +3607,9 @@ class ChatbotPanel(TabColored):
             words = core.chatbot_texts()['helper_zip_kept'].format(name=path.name)
             self.log_line.emit(words)
             self.main.show_click_toast(words, self.window())          # Z 2.19.125.1: a press is never silent: the kept branch ZIP is said over the chat's window
+            return
+        if not self.helper and self.buttons.project_changes_unpushed() and not self.ask_pending(core.chatbot_texts()['pending_pull_ask']):      # Z 2.19.126.57: the conflict check: a pull never covers unpushed project changes silently
+            self.say('Pull cancelled: the project has changes the chatbot does not have yet. Push first.')
             return
         if not automatic and not self.auto_install_on() and not self.install_agreed():
             self.say('Install cancelled: the ZIP stays waiting.')
@@ -3761,7 +3834,7 @@ class ChatbotPanel(TabColored):
         if self.shut:
             return
         self.shut = True
-        self.wait.release()                                 # Z 2.19.126.46: a closed panel never leaves the spinner behind
+        self.end_core_toast()                               # Z 2.19.126.48: a closed panel never leaves the toast behind
         self.closing.emit()
         self.chat_zoom.close()
         resting = ChatZoom.rest(list(ChatZoom.LIVE))

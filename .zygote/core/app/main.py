@@ -20,7 +20,7 @@ from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import QApplication, QSplashScreen
 
 from functional import core
-from ui_ux.instance import BARE, InstanceGuard
+from ui_ux.instance import InstanceGuard
 from ui_ux.splash_hold import SplashHold
 from ui_ux.main_window import MainWindow
 from ui_ux.theme import Theme
@@ -164,8 +164,7 @@ def main(argv):
     core.LAUNCH['title'] = args.title or ''
     core.LAUNCH['version'] = args.version or ''
     app = QApplication([sys.argv[0]])
-    wanted = core.clean_path(args.project) if args.project else BARE
-    if InstanceGuard.ask_running(wanted):                     # one window per project (and one bare Zygote): the one that runs is brought to the front
+    if args.project and InstanceGuard.ask_running(core.clean_path(args.project)):      # one window per project: the one that runs is brought to the front (Z 2.19.126.50: a start with no project is a blank session: as many as the person opens)
         return 0
     if args.color:
         Theme.outer = Theme.check_outer(args.color)            # Z 2.19.126.7: this run only, in memory
@@ -174,7 +173,8 @@ def main(argv):
     splash.show()
     app.processEvents()                                       # the splash is on the screen before the window is built
     window = MainWindow(Path.cwd())
-    window.hold_instance(wanted)
+    if args.project:
+        window.hold_instance(core.clean_path(args.project))
     healed = heal_command()
     if healed:
         window.say(healed)                                    # a moved Zygote repaired the `zygote` command: said loudly, in the Log
@@ -187,7 +187,7 @@ def main(argv):
             QTimer.singleShot(0, window, functools.partial(window.guarded, window.offer_core_update))      # a project behind the installed Zygote is offered the update, once per start
     else:
         show_window(window, splash)
-        QTimer.singleShot(0, lambda: window.guarded(window.start_here))
+        QTimer.singleShot(0, lambda: window.guarded(window.blank_start))      # Z 2.19.126.50: a start with no project is a blank session (the new-project panel first)
     if args.project and not core.is_review_run() and (args.chatbot or reopen_chatbot(args.project)):
         QTimer.singleShot(0, window, functools.partial(window.guarded, window.open_chatbot))      # a restart that came from a press, or a window that was open when Zygote closed: the chat window comes back
     if args.updated:

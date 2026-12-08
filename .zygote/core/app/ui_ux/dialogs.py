@@ -541,6 +541,9 @@ class ProjectSettingsDialog(QDialog):
         self.args_edit = ArgsLine(self.folder)
         args_row = QHBoxLayout()
         args_row.addWidget(self.args_edit, 1)
+        self.args_browse_button = QPushButton('Browse…')                           # Z 2.19.126.56: the file picker opens in test_files (the project folder when there is none)
+        self.args_browse_button.setToolTip('Add a file to the arguments. It opens in the project\'s test_files folder.')
+        args_row.addWidget(self.args_browse_button)
         self.args_list_button = QPushButton('Recent ▾')
         self.args_list_button.setToolTip('The command line arguments used before in this mode (the last few; they stay on this computer).')
         args_row.addWidget(self.args_list_button)
@@ -609,6 +612,7 @@ class ProjectSettingsDialog(QDialog):
         self.language_box.currentIndexChanged.connect(self.language_changed)
         self.language_edit_button.clicked.connect(self.request_language_editor)
         self.entry_browse_button.clicked.connect(self.browse_entry)
+        self.args_browse_button.clicked.connect(self.browse_args)
         self.entry_list_button.clicked.connect(self.show_entry_list)
         self.args_list_button.clicked.connect(self.show_args_list)
         self.output_browse_button.clicked.connect(self.browse_output)
@@ -711,6 +715,15 @@ class ProjectSettingsDialog(QDialog):
         if path:
             self.entry_line.setText(self.entry_line.stored(path))
             self.suggest_runner()
+
+    def args_start_folder(self):
+        tests = self.folder / 'test_files'
+        return tests if tests.is_dir() else self.folder
+
+    def browse_args(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Command line arguments', str(self.args_start_folder()))
+        if path:
+            self.args_edit.setText((self.args_edit.text().rstrip() + ' ' + self.args_edit.word_for(path)).strip())
 
     def browse_output(self):
         path, _ = QFileDialog.getOpenFileName(self, 'Output file runner', str(self.start_folder()))
@@ -2041,7 +2054,12 @@ class NewProjectDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('Zygote — new project')
         self.setMinimumWidth(600)
+        self.setAcceptDrops(True)                                     # Z 2.19.126.53: a folder dropped here fills the name and the place
+        self.dropped = None
         layout = QVBoxLayout(self)
+        title = QLabel('Fill this out, or drop a folder here to fill in the name and the place')
+        title.setObjectName('bright')
+        layout.addWidget(title)
         form = QGridLayout()
         self.name = QLineEdit()
         self.folder = QLineEdit(str(parent_folder))
@@ -2064,6 +2082,30 @@ class NewProjectDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        urls = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        event.acceptProposedAction()
+        if urls:
+            self.take_folder(urls[0])
+
+    def take_folder(self, folder):
+        """A dropped folder: its name (with _Zide when that name is taken beside it) is the project's name and the folder it sits in is the place. Both stay editable. A refusal is said in the panel,
+        which stays open."""
+        try:
+            parent, name = core.dropped_project_place(folder)
+        except core.ZygoteError as error:
+            self.error.setText(str(error))
+            return False
+        self.dropped = str(folder)
+        self.folder.setText(str(parent))
+        self.name.setText(name)
+        self.error.setText('')
+        return True
 
     def browse_folder(self):
         chosen = QFileDialog.getExistingDirectory(self, 'Make the project in which folder?', self.folder.text())
@@ -2721,3 +2763,39 @@ class HistoryWindow(QDialog):
         lines.append('  ' * depth + item.text(0))
         for index in range(item.childCount()):
             self.add_lines(lines, item.child(index), depth + 1)
+
+
+class NameCardDialog(QDialog):
+    """Z 2.19.126.60: the card of Project > Clone project and Project > Rename project: the new name (a default is shown, edit it) and the tick box that also changes the names of the files and
+    folders (and the imports, includes and launcher lines that point at them). The box starts UNTICKED: a plain copy / a plain name change is the safe one."""
+
+    def __init__(self, title, lead, name, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(lead))
+        self.name_edit = QLineEdit(name)
+        self.name_edit.selectAll()
+        layout.addWidget(self.name_edit)
+        self.files_box = QCheckBox('Try to change the names of the files too (the parent\'s name in file and folder names, and the imports and includes that point at them)')
+        self.files_box.setChecked(False)
+        layout.addWidget(self.files_box)
+        self.error = QLabel('')
+        self.error.setObjectName('error')
+        layout.addWidget(self.error)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.check_and_accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self):
+        return self.name_edit.text().strip(), self.files_box.isChecked()
+
+    def check_and_accept(self):
+        try:
+            core.check_item_name(self.values()[0])
+        except core.ZygoteError as error:
+            self.error.setText(str(error))
+            return
+        self.accept()

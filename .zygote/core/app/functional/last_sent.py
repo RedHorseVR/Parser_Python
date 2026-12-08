@@ -213,8 +213,9 @@ class LastSent:
         root = core.downloads_folder(project)
         if not root.is_dir():
             return moved
-        for old in sorted(root.glob(f'*/*/{OLD_NAME}')):
-            helper = None if old.parent.name.lower() == core.MAIN_CHAT_ID.lower() else old.parent.name
+        for old in sorted(root.glob(f'*/{OLD_NAME}')):
+            code = old.parent.name[len(core.CHAT_PREFIX):] if old.parent.name.startswith(core.CHAT_PREFIX) else old.parent.name      # Z 2.19.126.47: the folder is chatbot_<code>
+            helper = None if code.lower() == core.MAIN_CHAT_ID.lower() else code
             one = cls(project, helper)
             new = one.path
             if new.exists():

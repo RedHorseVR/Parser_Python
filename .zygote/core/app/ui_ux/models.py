@@ -164,6 +164,7 @@ class MarkDrawing:
 
 class FolderTint:
     cache = {}
+    FACE_VALUE = 225.0                                          # Z 2.19.126.51: the brightness of the yellow folder's face: a chat colour of this brightness leaves the picture as bright as it was
 
     @classmethod
     def recolor(cls, pixmap, hue=None):
@@ -175,7 +176,12 @@ class FolderTint:
                 color = image.pixelColor(x, y)
                 old, saturation, value, alpha = color.getHsv()
                 if alpha and 25 <= old <= 75 and saturation >= 60:
-                    color.setHsv(hue, int(saturation * 0.7), min(255, value + 5), alpha)
+                    if isinstance(hue, tuple):                                       # Z 2.19.126.51: a chat's folder wears the chat's OWN colour: its hue, saturation and (scaled) brightness; grey stays grey
+                        color.setHsv(hue[0], hue[1], max(0, min(255, int(value * hue[2] / FolderTint.FACE_VALUE))), alpha)
+                    elif hue < 0:                                                    # Z 2.19.126.49: a grey chat (Main): the folder picture turns grey, no hue
+                        color.setHsv(-1, 0, min(255, value + 5), alpha)
+                    else:
+                        color.setHsv(hue, int(saturation * 0.7), min(255, value + 5), alpha)
                     image.setPixelColor(x, y, color)
         return QPixmap.fromImage(image)
 
@@ -206,16 +212,17 @@ class Tint:
         return bool(self.held) and self.project_root is not None and bool(core.held_covering(self.held, core.project_relative(self.project_root, path)))
 
     def chat_id(self, path, is_dir=None):
-        """The chat a folder belongs to when it is downloads\\<company>\\<chat id> (Z 2.19.115), else None. The disk is asked only for a path of that shape."""
+        """The chat a folder belongs to when it is downloads\\chatbot_<code> (Z 2.19.126.48), else None. The disk is asked only for a path of that shape."""
         if self.project_root is None:
             return None
         try:
             parts = Path(path).relative_to(self.project_root).parts
         except ValueError:
             return None
-        if len(parts) != 3 or parts[0] != 'downloads':
+        code = core.chat_folder_code(parts)                                    # Z 2.19.126.51: the one shape test is core's
+        if code is None:
             return None
-        return parts[2] if (Path(path).is_dir() if is_dir is None else is_dir) else None
+        return code if (Path(path).is_dir() if is_dir is None else is_dir) else None
 
     def shown_name(self, path, name):
         chat = self.chat_id(path)
@@ -262,8 +269,9 @@ class Tint:
         if color is not None:                                  # Z 2.19.115: a chat's folder wears the chat's color (its name in that color, the folder picture turned to its hue when it has one)
             if role == Qt.ForegroundRole:
                 return QBrush(QColor(Theme.readable_on_base(color)))          # Z 2.19.126.29: the name is read on the window's base (a dark navy chat color was unreadable on the dark theme); the picture keeps the chat's own hue
-            if role == Qt.DecorationRole and isinstance(value, QIcon) and QColor(color).hue() >= 0 and QColor(color).saturation() > 40:
-                return FolderTint.icon(value, QColor(color).hue())
+            if role == Qt.DecorationRole and isinstance(value, QIcon):
+                shade = QColor(color)
+                return FolderTint.icon(value, (max(shade.hue(), -1), shade.saturation(), shade.value()))      # Z 2.19.126.51: the picture takes the chat's colour itself (a dark navy was a light blue before)
         if self.is_app_tree_path(path):
             if role == Qt.ForegroundRole:
                 return QBrush(QColor(Theme.WORK_TEXT))

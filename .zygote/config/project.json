@@ -35,7 +35,7 @@
     "exclude": [
       "test_files"
     ],
-    "built_version": "PARSER_PYTHON_0.9.0",
+    "built_version": "PARSER_PYTHON_0.9.1",
     "target": "folder",
     "run_setup": false
   },

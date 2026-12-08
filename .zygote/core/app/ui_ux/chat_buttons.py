@@ -90,8 +90,12 @@ class ChatButtons:
         request = self.request_due()
         core_only = self.core_only()                         # Z 2.19.126.35: Push CORE is its own state: Pull lit never switches it off, and it never switches Pull off
         rules = ((panel.send_button, pull_lit and not request and not core_only, texts['push_blocked_tip'].format(name=name)),
+                 (panel.get_button, request and not core_only, texts['pull_blocked_request_tip']),                  # Z 2.19.126.57: a Push request waiting (even with a pull waiting too): the pending work goes out first, so Pull is DISABLED
                  (panel.get_button, push_lit and not pull_lit and not request and not core_only, texts['pull_blocked_tip']))
+        off_now = {one for one, off, _ in rules if off}
         for button, off, tip in rules:
+            if not off and button in off_now:
+                continue                                          # another rule keeps this button off
             if off:
                 button.setEnabled(False)
                 button.setToolTip(tip)
@@ -117,6 +121,25 @@ class ChatButtons:
             if core.site_takes_zip(panel.url) is not False:
                 send.setEnabled(True)
             self.show_push()
+
+    def pending_words(self):
+        """Z 2.19.126.57: what is waiting between the project and this chat, in words ('' when nothing): a Push request, a Push ZIP of real project changes, or a Pull ZIP. A core update alone is never pending work."""
+        panel = self.panel
+        texts = core.chatbot_texts()
+        if self.core_only():
+            return ''
+        if panel.helper and self.request_due():
+            return texts['pending_what_request']
+        if panel.send_button.property('ready') == 'true' and core.anything_changed(self.behind()):
+            return texts['pending_what_push']
+        if panel.get_button.property('ready') == 'true':
+            return texts['pending_what_pull']
+        return ''
+
+    def project_changes_unpushed(self):
+        """True when files of the project are new, changed or deleted since the chat was last sent (a core update alone does not count)."""
+        found = self.behind()
+        return not found['cold'] and core.anything_changed(found)
 
     def main_blocked(self):
         """True while the main chat's Pull is lit: show_push then leaves the bubble to the exclusion."""
@@ -340,6 +363,9 @@ class ChatButtons:
         """The push button: a second press while a send is in progress does nothing; a helper behind Main starts or continues the push request; every other press sends (Introduce, Ask ZIP and Push ZIP are one
         path: the words follow the state). A grey button sends another copy, and says so in a toast over the window the chat is in."""
         panel = self.panel
+        if panel.sending is not None and not panel.zip_given and panel.core_toast:      # Z 2.19.126.48: a press while Push CORE is not over only shows the toast again (no second send)
+            panel.show_core_toast()
+            return
         if panel.sending is not None and not panel.zip_given:
             panel.log_line.emit(f'Send ZIP pressed again while {panel.sending.name} is being sent: ignored.')
             panel.say(core.chatbot_texts()['push_ignored_sending'].format(name=panel.sending.name))      # Z 2.19.126.37: no silent refusal: the reason is shown

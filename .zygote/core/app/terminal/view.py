@@ -19,6 +19,7 @@ class TerminalView(QWidget):
     started = Signal()
     finished = Signal(int)
     output = Signal(str)
+    send_wanted = Signal(str)                                      # right-click > Send to Main: the selected text, else the whole screen (an adapter may leave it unused)
 
     def start(self, command, cwd):
         raise NotImplementedError('a terminal adapter must define start')
