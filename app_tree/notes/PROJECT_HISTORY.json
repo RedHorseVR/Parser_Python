@@ -1,6 +1,6 @@
 {
   "started_with": "Z_2.17.2",
-  "last_upgraded_to": "Z_2.19.126.60",
+  "last_upgraded_to": "Z_2.20.25.8",
   "events": [
     {
       "when": "2026-11-21T13:46:08-06:00",
@@ -548,6 +548,119 @@
       "when": "2026-12-08T00:48:48-06:00",
       "zygote": "Z_2.19.126.60",
       "what": "Opened with Zygote Z_2.19.126.60 (before: Z_2.19.126.55; forward)"
+    },
+    {
+      "when": "2026-12-10T20:45:55-06:00",
+      "zygote": "Z_2.19.126.89",
+      "what": "Opened with Zygote Z_2.19.126.89 (before: Z_2.19.126.60; forward)"
+    },
+    {
+      "when": "2026-12-10T21:40:41-06:00",
+      "zygote": "Z_2.19.126.90",
+      "what": "Opened with Zygote Z_2.19.126.90 (before: Z_2.19.126.89; forward)"
+    },
+    {
+      "when": "2026-12-10T21:45:49-06:00",
+      "zygote": "Z_2.19.126.91",
+      "what": "Opened with Zygote Z_2.19.126.91 (before: Z_2.19.126.90; forward)"
+    },
+    {
+      "when": "2026-12-10T23:24:21-06:00",
+      "zygote": "Z_2.19.126.94",
+      "what": "Opened with Zygote Z_2.19.126.94 (before: Z_2.19.126.91; forward)"
+    },
+    {
+      "when": "2026-12-11T00:04:58-06:00",
+      "zygote": "Z_2.19.126.96",
+      "what": "Opened with Zygote Z_2.19.126.96 (before: Z_2.19.126.94; forward)"
+    },
+    {
+      "when": "2026-12-11T00:52:26-06:00",
+      "zygote": "Z_2.19.126.97",
+      "what": "Opened with Zygote Z_2.19.126.97 (before: Z_2.19.126.96; forward)"
+    },
+    {
+      "when": "2026-12-11T01:43:03-06:00",
+      "zygote": "Z_2.19.126.98",
+      "what": "Opened with Zygote Z_2.19.126.98 (before: Z_2.19.126.97; forward)"
+    },
+    {
+      "when": "2026-12-12T00:26:19-06:00",
+      "zygote": "Z_2.20.7",
+      "what": "Opened with Zygote Z_2.20.7 (before: Z_2.19.126.98; forward)"
+    },
+    {
+      "when": "2026-12-12T00:29:44-06:00",
+      "zygote": "Z_2.20.7",
+      "what": "Installed Parser_Python_12-11-0005_PARSER_PYTHON_0.10.0_ZXLY.zip: PARSER_PYTHON_0.9.1 -> PARSER_PYTHON_0.10.0",
+      "drop": {
+        "zip": "Parser_Python_12-11-0005_PARSER_PYTHON_0.10.0_ZXLY.zip",
+        "before": "PARSER_PYTHON_0.9.1",
+        "after": "PARSER_PYTHON_0.10.0",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "language.json",
+          "app/Install.py",
+          "app/Needs.py",
+          "app/ExtensionPanel.py",
+          "app/ProjectEnv.py",
+          "app/InstallPanel.py",
+          "app/Language.py",
+          "app/FlowFile.py",
+          "app/Combine.py",
+          "app/parse_Python.py",
+          "app/WindowPlace.py",
+          "app/EnvPanel.py",
+          "app_tree/requirements.txt",
+          "app_tree/notes/DOCTRINE.md",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.10.0.md",
+          "app_tree/tests/test_parser.py",
+          "app_tree/dependencies.json",
+          "app_tree/bat/COMMIT.bat",
+          "START_HERE.md"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-12T23:23:58-06:00",
+      "zygote": "Z_2.20.19",
+      "what": "Opened with Zygote Z_2.20.19 (before: Z_2.20.7; forward)"
+    },
+    {
+      "when": "2026-12-12T23:24:56-06:00",
+      "zygote": "Z_2.20.19",
+      "what": "Installed Parser_Python_12-11-0005_PARSER_PYTHON_0.10.1_ZXLY.zip: PARSER_PYTHON_0.10.0 -> PARSER_PYTHON_0.10.1",
+      "drop": {
+        "zip": "Parser_Python_12-11-0005_PARSER_PYTHON_0.10.1_ZXLY.zip",
+        "before": "PARSER_PYTHON_0.10.0",
+        "after": "PARSER_PYTHON_0.10.1",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "app/Language.py",
+          "app_tree/user/README.md",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.10.1.md",
+          "app_tree/tests/test_parser.py",
+          "app_tree/dependencies.json",
+          "app_tree/bat/COMMIT.bat",
+          "app_tree/language/PYTHON/language.json",
+          "app_tree/language/PYTHON/README.md",
+          "START_HERE.md"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-13T10:52:32-06:00",
+      "zygote": "Z_2.20.20",
+      "what": "Opened with Zygote Z_2.20.20 (before: Z_2.20.19; forward)"
+    },
+    {
+      "when": "2026-12-13T22:54:22-06:00",
+      "zygote": "Z_2.20.25.8",
+      "what": "Opened with Zygote Z_2.20.25.8 (before: Z_2.20.20; forward)"
     }
   ]
 }

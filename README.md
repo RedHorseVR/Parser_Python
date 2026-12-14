@@ -4,6 +4,10 @@
 
 ---
 
+## Install
+
+Parser_Python is installed with Zygote (Zide), so install Zygote first: get it from https://github.com/RedHorseVR and run its setup (it writes the variable `ZYGOTE_LOCATION`). Then run `setup\Win11_setup.bat` (Windows), `setup/Linux_setup.sh` (Linux) or `setup/MacOS_setup.command` (macOS) in this project. The script finds Zygote, says what is missing if it cannot, and opens this project.
+
 ## 📌 Overview
 
 Python’s indentation is elegant—but not always easy to work with. Especially when debugging or refactoring deeply nested code, it’s hard to know **where you are** in the structure.

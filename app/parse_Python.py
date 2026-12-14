@@ -1,16 +1,16 @@
 r"""parse_Python - a Python file in, a flow code file out, and a check that the flow file says the same thing.
 	python app\parse_Python.py <file.py>           parse, print, stop
 	python app\parse_Python.py --open <file.py>    the same, then open the flow file the way the system opens it (a perfect parse only)
-	python app\parse_Python.py <file.py> --no-combine       the combine is ON by default (0.9.0): every run of two or more set or process row, in any mix, is wrapped in an inline box; this switches it off
-	python app\parse_Python.py <file.py> --combine [types]   choose the types (none named: set, process; output and event only when named)
+	python app\parse_Python.py <file.py> --no-combine [types]   the combine is ON by default (0.9.0): every run of two or more set or process row, in any mix, is wrapped in an inline box; this switches it off, or (with types) keeps those types out of the boxes
+	python app\parse_Python.py <file.py> --combine [types | all] choose the types (none named: set, process; output and event only when named; all: every linear type)
 	python app\parse_Python.py --version           print the version and stop
 1. Black writes the source in one shape (in memory: the file you give is never changed).
 2. The AST of that text is walked once and written as rows: <file.py>.vfc, next to the file (PyToFlow). If that file is already there it is overwritten with no question (Stamp.py: a flow file edited after VFlow's last export is kept first as <file.py>.bak.vfc).
 3. The check reads the .vfc back, writes the Python it stands for, runs Black on that, and compares it with step 1. An empty difference is a perfect round trip; any difference is printed, and the export is saved as <file.py>.roundtrip.txt so it can be looked at.
 Output a program can read (0.7.0): `PROGRESS <n>%` lines in steps of five percent while the file is walked (percent of the lines of the source), each sent at once; the LAST line of a clean parse is `PARSED: <n> rows written to <file>, the round trip is PERFECT`.
 Every text is looked at first (Detect.py: `detect NN% Python`). When Black cannot read it and it looks like Python (50% or more), Recover.py reads what can be read: each broken statement becomes a blank generic row whose comment is `recovered line: ` and the line as written; the last line is `RECOVERED: ...`, the round trip is not run, exit 0. A text that does not look like Python ends `FAILED (detect): ...`.
-Exit code: 0 for a flow file that was written: a clean, verified parse (PARSED) or a recovered one (RECOVERED). Anything else exits non-zero, and the LAST line printed says which step failed and why (read, black, parse, combine, write, check, needs). It never waits for an answer when the console has no input: a question then counts as NO.
-With no file name (or arguments it does not know) it says there is no input file, shows how to give one and the help, and waits for Enter: nothing is a default. What the parser needs is read from app_tree/dependencies.json; when something is missing the console asks yes or no and installs it (Install.py)."""
+Exit code: 0 for a flow file that was written: a clean, verified parse (PARSED) or a recovered one (RECOVERED). Anything else exits non-zero, and the LAST line printed says which step failed and why (read, black, parse, combine, write, check, needs, start, extension, environment). It never waits for an answer when the console has no input: a question then counts as NO.
+With no file name (or arguments it does not know) it says there is no input file, shows how to give one and the help, and waits for Enter: nothing is a default. What the parser needs is read from app_tree/dependencies.json. First run (0.10.0): when something is missing, a window (when there is a screen) or the console asks, and the project's own environment (the folder app_tree/env, built from app_tree/requirements.txt) is built on a yes; the older path (Install.py) installs into the running Python. The language is named in language.json."""
 
 import ast
 import os
@@ -20,20 +20,26 @@ import traceback
 import Combine
 import Console
 import Detect
+import EnvPanel
+import ExtensionPanel
 import FlowFile
 import Install
 import InstallPanel
+import Language
 import Needs
 import OpenFile
 import PyComments
 import Progress
+import ProjectEnv
 import PyToFlow
 import Recover
 import Stamp
+import WindowPlace
 
 OPEN = "--open"
 COMBINE = "--combine"
 NO_COMBINE = "--no-combine"
+NO_COMBINE_ALSO = "--nocombine"  #   the same flag spelled without the hyphen
 VERSION = "--version"
 VERSION_FILE = os.path.join(Needs.ROOT, ".zygote", "VERSION.txt")
 HELP = """parse_Python: a Python file in, a flow code file (.vfc) out, and a check that the flow file says the same thing.
@@ -41,20 +47,23 @@ HELP = """parse_Python: a Python file in, a flow code file (.vfc) out, and a che
     python app\\parse_Python.py <file.py>           parse, print, stop
     python app\\parse_Python.py --open <file.py>    the same, then open the flow file by the system's association (a perfect parse only)
     python app\\parse_Python.py <file.py> --no-combine
-                                                   switch the combine off (it is on by default).
-    python app\\parse_Python.py <file.py> --combine [types]
-                                                   choose which linear types are wrapped; no types means set, process, output and event.
-                                                   By default every run of two or more linear rows (set, process, output, event, in any mix)
-                                                   is wrapped in an inline box; each row keeps its old type in its comment.
-                                                   Put the file before --combine, or end the types with another flag.
+                                                   switch the combine off (it is on by default). --nocombine means the same.
+    python app\\parse_Python.py <file.py> --no-combine output
+                                                   keep combining, but a row of a named type is never boxed and ends the run it stands in.
+    python app\\parse_Python.py <file.py> --combine [types | all]
+                                                   choose which linear types are wrapped: set, process, output, event, or all of them.
+                                                   By default runs of two or more set or process rows are wrapped in an inline box (a bare --combine means the same);
+                                                   each row keeps its old type in its comment. --no-combine wins when a type is in both.
+                                                   Put the file before the flags, or end the types with another flag.
     python app\\parse_Python.py --version           print the version and stop
 
 The file you give is never changed. The flow file is written next to it as <file.py>.vfc and overwritten if it is already there; no question is asked.
 If the code file carries VFlow's export stamp and the flow file on disk was edited after that export, the old flow file is kept once as <file.py>.bak.vfc first.
+A file whose extension is not in language.json opens a window (Continue or Cancel); with no screen a warning is printed and the file is parsed.
 While it works it prints `PROGRESS <n>%` in steps of five percent (lines of the file). The last line of a clean parse is `PARSED: ...`.
 If Black cannot read the file but it looks like Python, what can be read becomes rows and each broken statement a blank generic row marked `recovered line:`; the last line is `RECOVERED: ...` (exit 0, not verified).
 Exit code 0 means the flow file was written (PARSED, verified; or RECOVERED, not verified). Anything else exits non-zero and the last line printed says which step failed and why.
-Black is needed. If it is missing the console asks yes or no and installs it."""
+Black is needed. If it is missing a window (or, with no screen, the console) asks and installs it into the project's own environment, the folder app_tree/env."""
 NO_INPUT = "There is no input file. Give one Python file:"
 PARSED_LINE = "PARSED: %d rows written to %s, the round trip is PERFECT"  #   the last line of a clean parse: a program reads the word PARSED
 RECOVERED_LINE = "RECOVERED: %d rows written to %s, %d lines could not be parsed (blank generic rows marked 'recovered line'), not verified"  #   the last line of a recovered parse: a program reads the word RECOVERED
@@ -93,6 +102,9 @@ SHOWN = 8  #   the lines of a difference printed on the console; the whole expor
 USER_PROBLEMS = (SyntaxError, UnicodeDecodeError, OSError)  #   what is wrong with the file you gave, not with the parser
 
 
+CANCELLED_LINE = "CANCELLED: the extension was not accepted, nothing was parsed"  #   the last line of a run the user cancelled at the extension window
+
+
 class Failure(Exception):
     """A step that did not finish: its name, and what went wrong in plain words."""
 
@@ -104,6 +116,16 @@ class Failure(Exception):
     def line(self):
         """The last line printed: the most useful sentence."""
         return "FAILED (%s): %s" % (self.step, self.message)
+
+
+class Cancelled(Failure):
+    """The user pressed Cancel (or closed the extension window): not a failure of the parser, but the run ends without a flow file and exits non-zero."""
+
+    def __init__(self):
+        super().__init__("extension", CANCELLED_LINE)
+
+    def line(self):
+        return CANCELLED_LINE
 
 
 def describe(problem):
@@ -198,8 +220,8 @@ def keep_or_replace(stamp, flow_path):
         print("  replaced   %s" % name)
 
 
-def run(path, combine=Combine.DEFAULT):
-    """Parse the file and check it. The PARSED line when the round trip is perfect; a Failure (the step and the reason) for anything else. combine: the types to collapse into inline boxes (default: set, process, output, event; None: none)."""
+def run(path, combine=Combine.DEFAULT, chooser=None):
+    """Parse the file and check it. The PARSED line when the round trip is perfect; a Failure (the step and the reason) for anything else. combine: the types to collapse into inline boxes (default: set, process; None: none). chooser: ExtensionPanel.Screen.ask or a stand-in; asked once when the extension is not accepted, it answers 'continue', 'cancel' or None (no screen: the warning line is printed and the parse goes on)."""
     import RoundTrip  #   needs Black: the import says so when it is missing
 
     leftover = path + LEFTOVER
@@ -207,6 +229,13 @@ def run(path, combine=Combine.DEFAULT):
         os.remove(leftover)
     stamp, text = Stamp.Stamp.split(take("read", read_text, path))  #   VFlow's export stamp is read and its line taken out: it is not code
     print("parse_Python  %s" % path)
+    said = take("read", Language.mismatch, path)
+    if said:
+        answer = chooser(path) if chooser else None
+        if answer == ExtensionPanel.CANCEL:
+            print("  extension  %s: cancelled in the window" % os.path.splitext(path)[1])
+            raise Cancelled()
+        print("  warning    %s" % said)  #   told on the console; with a window the user pressed Continue, with none the file is parsed anyway
     verdict = Detect.Detector.verdict(text)
     print("  detect     %d%% Python" % verdict.percent)
     recovery = None
@@ -224,9 +253,12 @@ def run(path, combine=Combine.DEFAULT):
         print("  combine    %d rows of %s in %d inline boxes" % (collapsed.rows_in_runs, " ".join(combine), collapsed.runs))
     flow_path = path + ".vfc"
     take("write", keep_or_replace, stamp, flow_path)
-    take("write", FlowFile.write_file, flow_path, rows, export_name(path))
+    screen = take("write", WindowPlace.Display.size)
+    window = WindowPlace.Place(screen).numbers()
+    take("write", FlowFile.write_file, flow_path, rows, export_name(path), None, window)
     written = len([r for r in rows if r.kind != FlowFile.NOTE])
     print("  parse      %d rows  ->  %s" % (written, flow_path))
+    print("  window     left %d, top %d, %d x %d pixels (%s)" % (window + ("half of the main screen" if screen else "standard size, no screen found",)))
     if recovery is not None:
         print("  check      not run: a recovered parse cannot be verified (the broken lines export flat)")
         return RECOVERED_LINE % (written, flow_path, recovery.recovered)
@@ -251,32 +283,35 @@ def say_version():
 
 
 def read_arguments(args):
-    """(file, wants_open, combine) when the arguments are one file, maybe --open, maybe --combine with its types or --no-combine (not both); None for anything else. combine is Combine.DEFAULT unless named, and None for --no-combine. The types are the words after --combine up to the next flag."""
+    """(file, wants_open, rule) when the arguments are one file, maybe --open, maybe --combine with the kinds to box (or `all`), maybe --no-combine with the kinds that are never boxed; None for anything else. rule is a Combine.Rule (default: Combine.DEFAULT and no breakers), or None for a bare --no-combine (the combine is off). A bare --no-combine with --combine is refused. The words after a flag, up to the next flag, are its kinds; the file stands before the flags."""
     file_names = []
     types = []
+    breakers = []
     wants_open = False
     combine = False
     off = False
-    reading_types = False
+    reading = None
     for arg in args:
         if arg == OPEN and not wants_open:
             wants_open = True
-            reading_types = False
+            reading = None
         elif arg == COMBINE and not combine:
             combine = True
-            reading_types = True
-        elif arg == NO_COMBINE and not off:
+            reading = types
+        elif arg in (NO_COMBINE, NO_COMBINE_ALSO) and not off:
             off = True
-            reading_types = False
+            reading = breakers
         elif arg.startswith("--"):
             return None
-        elif reading_types:
-            types.append(arg)
+        elif reading is not None:
+            reading.append(arg)
         else:
             file_names.append(arg)
-    if len(file_names) != 1 or (off and combine):
+    if len(file_names) != 1 or (off and not breakers and combine):
         return None
-    return file_names[0], wants_open, None if off else (tuple(types) or Combine.DEFAULT)
+    if off and not breakers:
+        return file_names[0], wants_open, None
+    return file_names[0], wants_open, Combine.Rule(tuple(types) or Combine.DEFAULT, tuple(breakers))
 
 
 def no_input(args, reason=None):
@@ -285,6 +320,8 @@ def no_input(args, reason=None):
         print("parse_Python: %s" % reason)
     elif args:
         print("parse_Python: these arguments cannot be used: %s" % " ".join(args))
+    if args:
+        print("parse_Python: arguments received: %r  (working folder: %s)" % (args, os.getcwd()))
     print(NO_INPUT)
     print("    python app\\parse_Python.py <file.py>")
     print("")
@@ -303,12 +340,12 @@ def start(path, asker, screen=None):
         raise Failure("needs", Install.summary(declaration))
 
 
-def command_line(path, wants_open, combine=Combine.DEFAULT, asker=None, screen=None):
+def command_line(path, wants_open, combine=Combine.DEFAULT, asker=None, screen=None, chooser=None):
     """Parse, print, stop. 0 when the flow file is perfect; 1 for everything else (the last line printed says why)."""
     asker = asker or Console.Asker()
     try:
         take("start", start, path, asker, screen)
-        last = run(path, combine)
+        last = run(path, combine, chooser)
     except Failure as failure:
         if wants_open and failure.step == "check":
             print("  open       not opened: the flow file is not perfect")
@@ -327,13 +364,17 @@ def main(argv):
     found = read_arguments(args)
     if found is None:
         return no_input(args)
-    wrong = Combine.unknown(found[2] or ())
+    rule = found[2]
+    wrong = Combine.unknown([name for name in (rule.types + rule.breakers if rule else ()) if name != Combine.ALL])
     if wrong:
-        return no_input(args, "--combine takes linear rows only (%s), not: %s" % (", ".join(Combine.LINEAR), " ".join(wrong)))
+        return no_input(args, "--combine and --no-combine take linear rows only (%s, and all for --combine), not: %s" % (", ".join(Combine.LINEAR), " ".join(wrong)))
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)  #   every line leaves at once, also when the output is a pipe
-    screen = None if Console.can_answer() else InstallPanel.Screen()
-    return command_line(found[0], found[1], found[2], screen=screen)
+    code = ProjectEnv.route(args, Needs.Declaration(), Console.Asker(), EnvPanel.Screen())  #   the project's own environment, when there is one or one is wanted (a button when there is a screen)
+    if code is not None:
+        return code
+    screen = InstallPanel.Screen()  #   a window asks when there is a display (also from a console); with no display it opens none and the console question is asked
+    return command_line(found[0], found[1], Combine.effective(rule) if rule else None, screen=screen, chooser=ExtensionPanel.Screen.ask)
 
 
 if __name__ == "__main__":

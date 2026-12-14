@@ -5,6 +5,7 @@ import glob
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -20,13 +21,17 @@ sys.path.insert(0, APP)
 import Combine  # noqa: E402
 import Console  # noqa: E402
 import Detect  # noqa: E402
+import EnvPanel  # noqa: E402
+import ExtensionPanel  # noqa: E402
 import FlowFile  # noqa: E402
 import FlowToPy  # noqa: E402
 import Install  # noqa: E402
 import InstallPanel  # noqa: E402
+import Language  # noqa: E402
 import Needs  # noqa: E402
 import OpenFile  # noqa: E402
 import Progress  # noqa: E402
+import ProjectEnv  # noqa: E402
 import PyComments  # noqa: E402
 import Recover  # noqa: E402
 import Stamp  # noqa: E402
@@ -415,7 +420,8 @@ class NeedsTests(unittest.TestCase):
         needs = Needs.Declaration().required()
         black = [need for need in needs if "black" in need.modules]
         self.assertEqual(len(black), 1)
-        self.assertEqual(black[0].package, "black")
+        self.assertEqual(black[0].package, "black==26.10.1")
+        self.assertEqual(black[0].python, "3.10")
 
     def test_only_required_runtime_entries_with_imports_count(self):
         declaration = self.declare(
@@ -652,13 +658,13 @@ class MainRouteTests(unittest.TestCase):
     def test_a_file_name_goes_to_the_command_line_without_open(self):
         with mock.patch.object(parse_Python, "command_line", return_value=0) as line:
             parse_Python.main(["p", "x.py"])
-            line.assert_called_once_with("x.py", False, Combine.DEFAULT, screen=mock.ANY)
+            line.assert_called_once_with("x.py", False, Combine.DEFAULT, screen=mock.ANY, chooser=mock.ANY)
 
     def test_open_goes_with_the_file_in_either_place(self):
         for argv in (["p", "--open", "x.py"], ["p", "x.py", "--open"]):
             with mock.patch.object(parse_Python, "command_line", return_value=0) as line:
                 parse_Python.main(argv)
-                line.assert_called_once_with("x.py", True, Combine.DEFAULT, screen=mock.ANY)
+                line.assert_called_once_with("x.py", True, Combine.DEFAULT, screen=mock.ANY, chooser=mock.ANY)
 
     def test_no_input_says_so_shows_the_format_and_help_and_waits_for_enter(self):
         for argv in (["p"], ["p", "--open"], ["p", "--no-panel", "x.py"], ["p", "a", "b"], ["p", "--open", "--open", "x.py"], ["p", "--version", "x.py"], ["p", "x.py", "--combine", "--combine"], ["p", "--combine", "set"]):
@@ -678,14 +684,14 @@ class MainRouteTests(unittest.TestCase):
         for name in ("Panel.py", "PanelSession.py"):
             self.assertFalse(os.path.exists(os.path.join(APP, name)), name)
 
-    def test_the_program_has_no_timer_and_tk_only_in_the_install_window(self):
-        """The one window the parser has is InstallPanel (VFlow's pythonw run has no console): tkinter is named there and nowhere else."""
+    def test_the_program_has_no_timer_and_tk_only_in_the_window_files(self):
+        """The windows are InstallPanel, EnvPanel and ExtensionPanel (VFlow's pythonw run has no console), and WindowPlace asks Tk the screen size: tkinter is named there and nowhere else."""
         for path in sorted(glob.glob(os.path.join(APP, "*.py"))):
             with open(path, encoding="utf-8") as handle:
                 text = handle.read()
             self.assertNotIn(".after(", text, path)
             self.assertNotIn("threading", text, path)
-            if os.path.basename(path) != "InstallPanel.py":
+            if os.path.basename(path) not in ("InstallPanel.py", "EnvPanel.py", "ExtensionPanel.py", "WindowPlace.py"):
                 self.assertNotIn("tkinter", text, path)
 
     def test_no_function_is_defined_inside_a_function(self):
@@ -756,7 +762,7 @@ class OverwriteAndOpenTests(unittest.TestCase):
         opener.assert_not_called()
 
     def test_a_missing_component_is_asked_before_the_parse_and_a_no_stops_it(self):
-        with mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), mock.patch.object(Install.subprocess, "run") as run:
+        with mock.patch.object(parse_Python.ProjectEnv, "route", return_value=None), mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), mock.patch.object(Install.subprocess, "run") as run:
             code, out, asker = self.run_it([False])
         self.assertEqual(code, 1)
         run.assert_not_called()
@@ -773,7 +779,7 @@ class OverwriteAndOpenTests(unittest.TestCase):
             state["missing"] = []
             return mock.Mock(returncode=0)
 
-        with mock.patch.object(parse_Python.Needs.Declaration, "missing", gone), mock.patch.object(Install.subprocess, "run", side_effect=worked) as run:
+        with mock.patch.object(parse_Python.ProjectEnv, "route", return_value=None), mock.patch.object(parse_Python.Needs.Declaration, "missing", gone), mock.patch.object(Install.subprocess, "run", side_effect=worked) as run:
             code, out, _ = self.run_it([True])
         self.assertEqual(code, 0)
         self.assertEqual(run.call_count, 1)
@@ -869,13 +875,17 @@ class CombineTests(unittest.TestCase):
 
     def test_arguments_the_file_first_then_combine_and_its_types(self):
         read = parse_Python.read_arguments
-        self.assertEqual(read(["x.py", "--combine"]), ("x.py", False, ("set", "process")))
-        self.assertEqual(read(["x.py", "--combine", "set", "event"]), ("x.py", False, ("set", "event")))
-        self.assertEqual(read(["--open", "x.py", "--combine", "set"]), ("x.py", True, ("set",)))
-        self.assertEqual(read(["x.py", "--combine", "set", "--open"]), ("x.py", True, ("set",)))
-        self.assertEqual(read(["x.py"]), ("x.py", False, Combine.DEFAULT))
+        rule = Combine.Rule
+        self.assertEqual(read(["x.py", "--combine"]), ("x.py", False, rule(("set", "process"), ())))
+        self.assertEqual(read(["x.py", "--combine", "set", "event"]), ("x.py", False, rule(("set", "event"), ())))
+        self.assertEqual(read(["--open", "x.py", "--combine", "set"]), ("x.py", True, rule(("set",), ())))
+        self.assertEqual(read(["x.py", "--combine", "set", "--open"]), ("x.py", True, rule(("set",), ())))
+        self.assertEqual(read(["x.py"]), ("x.py", False, rule(Combine.DEFAULT, ())))
         self.assertEqual(read(["x.py", "--no-combine"]), ("x.py", False, None))
+        self.assertEqual(read(["x.py", "--nocombine"]), ("x.py", False, None))
         self.assertEqual(read(["--no-combine", "--open", "x.py"]), ("x.py", True, None))
+        self.assertEqual(read(["x.py", "--no-combine", "output"]), ("x.py", False, rule(Combine.DEFAULT, ("output",))))
+        self.assertEqual(read(["x.py", "--combine", "all", "--no-combine", "event"]), ("x.py", False, rule(("all",), ("event",))))
         self.assertIsNone(read(["x.py", "--no-combine", "--combine"]))
         self.assertIsNone(read(["x.py", "--no-combine", "--no-combine"]))
         self.assertIsNone(read(["--combine"]))
@@ -1074,7 +1084,7 @@ class FailureReportTests(unittest.TestCase):
             self.assertNotEqual(handle.read(), "old")
 
     def test_black_missing_and_a_closed_console_exit_1_with_the_pip_line_then_the_reason_last(self):
-        with mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), mock.patch.object(Install.subprocess, "run") as run, mock.patch.object(InstallPanel.Screen, "install", return_value=None):
+        with mock.patch.object(parse_Python.ProjectEnv, "route", return_value=None), mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), mock.patch.object(Install.subprocess, "run") as run, mock.patch.object(InstallPanel.Screen, "install", return_value=None):
             code, out = self.main()  #   no window can open here: the console question stays, and counts as NO
         self.assertEqual(code, 1)
         run.assert_not_called()
@@ -1348,7 +1358,7 @@ class ScreenRouteTests(unittest.TestCase):
         with open(path, "w") as handle:
             handle.write("a = 1\n")
         out = io.StringIO()
-        with mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), redirect_stdout(out):
+        with mock.patch.object(parse_Python.ProjectEnv, "route", return_value=None), mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[BLACK_NEED]), redirect_stdout(out):
             code = parse_Python.command_line(path, False, screen=screen)
         self.assertEqual(code, 1)
         last = out.getvalue().strip().splitlines()[-1]
@@ -1773,6 +1783,345 @@ class RecoverTests(unittest.TestCase):
     def test_the_placeholder_never_reaches_a_row(self):
         result = self.recover("a = 1\nb = = 2\nif x ==:\n    pass\n")
         self.assertFalse(any("__recovered_" in (r.text or "") for r in result.rows))
+
+
+# ---- 0.10.0: the stem harness retrofit (language.json, extension window, combine breakers, the environment in the app tree) ----
+
+
+class LanguageFileTests(unittest.TestCase):
+    def test_language_json_names_this_parser(self):
+        found = Language.read()
+        self.assertEqual(found["name"], "Parser_Python")
+        self.assertEqual(found["key"], "python.key")
+        self.assertIn(".py", found["extensions"])
+        self.assertEqual(found["entry"], "app/parse_Python.py")
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, *found["entry"].split("/"))))
+
+    def test_language_json_lives_in_its_language_folder_of_the_app_tree_not_the_root(self):
+        folder = os.path.join(ROOT, "app_tree", "language", Language.FOLDER)
+        self.assertEqual(Language.FOLDER, "PYTHON")
+        self.assertEqual(os.path.normpath(Language.PATH), os.path.normpath(os.path.join(folder, "language.json")))
+        self.assertTrue(os.path.isfile(Language.PATH))
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "language.json")))
+        self.assertEqual(os.listdir(os.path.join(ROOT, "app_tree", "language", Language.FOLDER)).count("language.json"), 1)
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "app_tree", "user", "README.md")))
+
+    def test_a_missing_language_file_stops_loudly_with_its_path(self):
+        with self.assertRaises(FileNotFoundError) as caught:
+            Language.read(os.path.join(tempfile.gettempdir(), "no_such_folder", "language.json"))
+        self.assertIn("language.json is missing", str(caught.exception))
+
+    def test_the_footer_key_is_the_one_in_language_json_and_the_window_is_written(self):
+        text = FlowFile.file_text([], "_x.py", window=(30, 40, 500, 400))
+        self.assertIn("; 30 40 500 400 1 110   378   72    python.key  0", text)
+
+    def test_an_extension_that_is_not_listed_gives_a_sentence_and_a_listed_one_none(self):
+        self.assertEqual(Language.mismatch("a.py"), "")
+        self.assertEqual(Language.mismatch("A.PY"), "")
+        self.assertIn("incompatible extension .txt", Language.mismatch("a.txt"))
+
+
+class ExtensionWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = os.path.join(self.folder, "case.txt")
+        with open(self.path, "w") as handle:
+            handle.write("a = 1\n")
+
+    def run_with(self, answer):
+        asked = []
+
+        def chooser(path):
+            asked.append(path)
+            return answer
+
+        with mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[]):
+            code, out = printed(parse_Python.command_line, self.path, False, Combine.DEFAULT, None, None, chooser)
+        return code, out, asked
+
+    def test_cancel_parses_nothing_and_the_last_line_says_so(self):
+        code, out, asked = self.run_with(ExtensionPanel.CANCEL)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(out.strip().split("\n")[-1], parse_Python.CANCELLED_LINE)
+        self.assertFalse(os.path.exists(self.path + ".vfc"))
+
+    def test_continue_parses_with_a_warning(self):
+        code, out, _ = self.run_with(ExtensionPanel.CONTINUE)
+        self.assertEqual(code, 0)
+        self.assertIn("warning    incompatible extension .txt", out)
+        self.assertTrue(os.path.exists(self.path + ".vfc"))
+
+    def test_no_screen_means_the_warning_and_the_parse(self):
+        code, out, _ = self.run_with(None)
+        self.assertEqual(code, 0)
+        self.assertIn("parsed anyway", out)
+
+    def test_a_listed_extension_never_asks(self):
+        listed = os.path.join(self.folder, "ok.py")
+        with open(listed, "w") as handle:
+            handle.write("a = 1\n")
+        asked = []
+        with mock.patch.object(parse_Python.Needs.Declaration, "missing", return_value=[]):
+            code, _ = printed(parse_Python.command_line, listed, False, Combine.DEFAULT, None, None, asked.append)
+        self.assertEqual(code, 0)
+        self.assertEqual(asked, [])
+
+    def test_the_message_names_the_file_the_parser_and_the_accepted_extensions(self):
+        text = ExtensionPanel.message("/x/a.rs", "Parser_Python", [".py", ".pyw"])
+        self.assertIn("a.rs", text)
+        self.assertIn("Parser_Python", text)
+        self.assertIn(".py .pyw", text)
+
+
+class CombineBreakerTests(unittest.TestCase):
+    def test_a_breaker_kind_is_left_out_and_wins_over_the_named_kinds(self):
+        self.assertEqual(Combine.effective(Combine.Rule(("all",), ("event",))), ("set", "process", "output"))
+        self.assertEqual(Combine.effective(Combine.Rule(("set", "process"), ("set",))), ("process",))
+        self.assertIsNone(Combine.effective(Combine.Rule(("set",), ("set",))))
+
+    def test_unknown_kind_names_are_refused_by_the_command_line(self):
+        with mock.patch("builtins.input", return_value=""):
+            code, out = printed(parse_Python.main, ["p", "x.py", "--no-combine", "banana"])
+        self.assertEqual(code, 2)
+        self.assertIn("banana", out)
+
+
+REQUIREMENT_LINES = ["black==26.10.1"]
+
+
+class EnvDeclaration:
+    """Stands in for the declaration: what is missing, and the needs that ask for a Python."""
+
+    def __init__(self, missing, python="3.10"):
+        self.left = list(missing)
+        self.python = python
+
+    def missing(self):
+        return list(self.left)
+
+    def required(self):
+        return [Needs.Need("Black", "black==26.10.1", ("black",), "", self.python)]
+
+
+class FakeEnvScreen:
+    def __init__(self, outcome):
+        self.outcome = outcome
+
+    def ask_and_build(self, base, steps):
+        return self.outcome
+
+
+class FakeInstaller:
+    """Stands in for subprocess.run: nothing is downloaded and nothing is installed. venv: makes the folder with a stub Python. pip: reads the requirements file, checks every line is a pinned name==version, writes a stub file into the folder. Any other command is the program started again inside the environment."""
+
+    PIN = re.compile(r"^[A-Za-z0-9_.-]+==[0-9][0-9A-Za-z.]*$")
+
+    def __init__(self):
+        self.calls = []
+        self.checked = []
+
+    def __call__(self, command, *args, **kwargs):
+        self.calls.append(list(command))
+        if command[-2:-1] == ["venv"]:
+            stub = ProjectEnv.python_path(command[-1])
+            os.makedirs(os.path.dirname(stub), exist_ok=True)
+            with open(stub, "w", encoding="utf-8") as handle:
+                handle.write("stub python\n")
+        elif command[1:4] == ["-m", "pip", "install"]:
+            with open(command[-1], "r", encoding="utf-8") as handle:
+                self.checked = [line.strip() for line in handle if line.strip() and not line.startswith("#")]
+            for line in self.checked:
+                if not self.PIN.match(line):
+                    return mock.Mock(returncode=1)
+            with open(os.path.join(ProjectEnv.ENV_DIR, "INSTALLED_STUB.txt"), "w", encoding="utf-8") as handle:
+                handle.write("\n".join(self.checked) + "\n")
+        return mock.Mock(returncode=0)
+
+
+class FakeDialog:
+    """Stands in for the Tk window: shown once; the user presses Yes or No. On Yes the real steps run one after the other."""
+
+    def __init__(self, presses_yes):
+        self.presses_yes = presses_yes
+        self.shown = 0
+
+    def ask_and_build(self, base, steps):
+        self.shown += 1
+        if not self.presses_yes:
+            return "declined"
+        return "built" if ProjectEnv.build(steps) else "failed"
+
+
+class EnvLayoutTests(unittest.TestCase):
+    def test_the_environment_and_its_requirements_live_in_the_app_tree_not_the_root(self):
+        expected = os.path.join(Needs.ROOT, "app_tree", "env")
+        self.assertEqual(os.path.normpath(ProjectEnv.ENV_DIR), os.path.normpath(expected))
+        self.assertEqual(os.path.normpath(ProjectEnv.REQUIREMENTS), os.path.normpath(os.path.join(Needs.ROOT, "app_tree", "requirements.txt")))
+        self.assertTrue(os.path.isfile(ProjectEnv.REQUIREMENTS))
+        self.assertFalse(os.path.normpath(ProjectEnv.REQUIREMENTS).startswith(os.path.normpath(expected) + os.sep))
+        self.assertFalse(os.path.exists(os.path.join(Needs.ROOT, "env")))
+        self.assertFalse(os.path.exists(os.path.join(Needs.ROOT, "requirements.txt")))
+
+    def test_every_pip_package_the_project_names_is_listed_in_the_requirements(self):
+        packages = [need.package for need in Needs.Declaration().required() if need.package]
+        with open(ProjectEnv.REQUIREMENTS, "r", encoding="utf-8") as handle:
+            lines = [line.strip() for line in handle if line.strip() and not line.startswith("#")]
+        for package in packages:
+            self.assertIn(package, lines)
+
+    def test_the_oldest_python_asked_is_read_from_the_needs(self):
+        self.assertEqual(ProjectEnv.wanted(EnvDeclaration([], "3.10")), (3, 10))
+        self.assertEqual(ProjectEnv.wanted(EnvDeclaration([], "")), (0, 0))
+
+    def test_a_run_already_inside_the_environment_is_never_handed_on_again(self):
+        with mock.patch("ProjectEnv.inside", return_value=True), mock.patch("ProjectEnv.subprocess.run") as run:
+            self.assertIsNone(ProjectEnv.route(["a.py"], EnvDeclaration(["x"]), ScriptedAsker([])))
+        run.assert_not_called()
+
+    def test_nothing_missing_and_no_environment_goes_on_as_it_is_without_asking(self):
+        asker = ScriptedAsker([])
+        with mock.patch("ProjectEnv.interpreter", return_value=None), mock.patch("ProjectEnv.inside", return_value=False):
+            self.assertIsNone(ProjectEnv.route(["a.py"], EnvDeclaration([]), asker))
+        self.assertEqual(asker.asked, [])
+
+    def test_an_existing_environment_gets_the_run_and_its_exit_code_comes_back(self):
+        with mock.patch("ProjectEnv.interpreter", return_value="/e/python"), mock.patch("ProjectEnv.inside", return_value=False):
+            with mock.patch("ProjectEnv.subprocess.run", return_value=mock.Mock(returncode=7)) as run:
+                result = ProjectEnv.route(["a.py"], EnvDeclaration([]), ScriptedAsker([]))
+        self.assertEqual(result, 7)
+        self.assertEqual(run.call_count, 1)
+
+
+class EnvInstallInTheAppTreeTests(unittest.TestCase):
+    """The whole first-run install, fast: a stand-in window, a stand-in installer, a temporary project. Nothing is downloaded or installed."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.env = os.path.join(self.root, "app_tree", "env")
+        os.makedirs(self.env)
+        self.requirements_path = os.path.join(self.root, "app_tree", "requirements.txt")
+        with open(self.requirements_path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(REQUIREMENT_LINES) + "\n")
+        self.patches = [
+            mock.patch("ProjectEnv.ENV_DIR", self.env),
+            mock.patch("ProjectEnv.REQUIREMENTS", self.requirements_path),
+            mock.patch("ProjectEnv.inside", return_value=False),
+        ]
+        for patch in self.patches:
+            patch.start()
+        self.addCleanup(lambda: [patch.stop() for patch in self.patches])
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_yes_in_the_window_installs_into_the_app_tree_env_and_runs_inside_it(self):
+        installer = FakeInstaller()
+        dialog = FakeDialog(True)
+        with mock.patch("ProjectEnv.subprocess.run", installer):
+            result, _ = printed(ProjectEnv.route, ["a.py"], EnvDeclaration(["x"]), ScriptedAsker([]), dialog)
+        self.assertEqual(result, 0)
+        self.assertEqual(dialog.shown, 1)
+        self.assertEqual(installer.checked, REQUIREMENT_LINES)
+        self.assertTrue(os.path.isfile(os.path.join(self.env, "INSTALLED_STUB.txt")))
+        self.assertEqual(os.listdir(self.root), ["app_tree"])  #   nothing at the root of the project
+        started = installer.calls[-1]
+        self.assertEqual(started[0], ProjectEnv.python_path(self.env))
+        self.assertEqual(started[1:], [ProjectEnv.SCRIPT, "a.py"])
+
+    def test_no_in_the_window_leaves_the_app_tree_env_as_it_was(self):
+        installer = FakeInstaller()
+        with mock.patch("ProjectEnv.subprocess.run", installer):
+            result, _ = printed(ProjectEnv.route, ["a.py"], EnvDeclaration(["x"]), ScriptedAsker([]), FakeDialog(False))
+        self.assertIsNone(result)
+        self.assertEqual(installer.calls, [])
+        self.assertEqual(os.listdir(self.env), [])
+
+    def test_a_badly_written_requirement_fails_the_install_loudly(self):
+        with open(self.requirements_path, "w", encoding="utf-8") as handle:
+            handle.write("black\n")
+        installer = FakeInstaller()
+        with mock.patch("ProjectEnv.subprocess.run", installer):
+            result, out = printed(ProjectEnv.route, ["a.py"], EnvDeclaration(["x"]), ScriptedAsker([]), FakeDialog(True))
+        self.assertEqual(result, 1)
+        self.assertIn("FAILED (environment)", out)
+        self.assertFalse(os.path.exists(os.path.join(self.env, "INSTALLED_STUB.txt")))
+
+    def test_a_missing_requirements_file_stops_loudly_before_anything_is_built(self):
+        os.remove(self.requirements_path)
+        installer = FakeInstaller()
+        dialog = FakeDialog(True)
+        with mock.patch("ProjectEnv.subprocess.run", installer):
+            result, out = printed(ProjectEnv.route, ["a.py"], EnvDeclaration(["x"]), ScriptedAsker([]), dialog)
+        self.assertEqual(result, 1)
+        self.assertIn("FAILED (environment): the requirements file is missing", out)
+        self.assertEqual(installer.calls, [])
+        self.assertEqual(dialog.shown, 0)
+
+    def test_an_old_environment_at_the_root_is_not_used(self):
+        old = os.path.join(self.root, "env")
+        stub = ProjectEnv.python_path(old)
+        os.makedirs(os.path.dirname(stub))
+        with open(stub, "w", encoding="utf-8") as handle:
+            handle.write("stub python\n")
+        installer = FakeInstaller()
+        dialog = FakeDialog(True)
+        with mock.patch("ProjectEnv.subprocess.run", installer):
+            printed(ProjectEnv.route, ["a.py"], EnvDeclaration(["x"]), ScriptedAsker([]), dialog)
+        self.assertEqual(dialog.shown, 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.env, "INSTALLED_STUB.txt")))
+
+    def test_no_window_means_the_console_is_asked_and_the_install_goes_the_same_way(self):
+        installer = FakeInstaller()
+        asker = ScriptedAsker([True])
+        with mock.patch("ProjectEnv.subprocess.run", installer):
+            result, _ = printed(ProjectEnv.route, ["a.py"], EnvDeclaration(["x"]), asker, FakeEnvScreen(None))
+        self.assertEqual(result, 0)
+        self.assertEqual(len(asker.asked), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.env, "INSTALLED_STUB.txt")))
+
+
+class OldPythonTests(unittest.TestCase):
+    def test_a_python_older_than_asked_gives_a_sentence_naming_both(self):
+        need = Needs.Need("Black", "black==26.10.1", ("black",), "", "3.10")
+        text = Needs.too_old(need, (3, 9))
+        self.assertIn("needs Python 3.10 or newer", text)
+        self.assertIn("this is Python 3.9", text)
+        self.assertIsNone(Needs.too_old(need, (3, 10)))
+
+
+class FakeText:
+    def __init__(self, text):
+        self.text = text
+
+    def get(self, start, end):
+        return self.text
+
+
+class FakeClipboardWindow:
+    def __init__(self):
+        self.clipboard = None
+
+    def clipboard_clear(self):
+        self.clipboard = ""
+
+    def clipboard_append(self, text):
+        self.clipboard += text
+
+
+class EnvPanelCopyTests(unittest.TestCase):
+    def test_copy_puts_the_whole_text_of_the_box_on_the_clipboard(self):
+        panel = EnvPanel.Panel(["py"], [])
+        panel.window = FakeClipboardWindow()
+        panel.log = FakeText("> step one\nERROR: it failed\n")
+        panel.copy()
+        self.assertEqual(panel.window.clipboard, "> step one\nERROR: it failed\n")
+
+    def test_the_window_has_a_copy_button_next_to_build(self):
+        import inspect
+
+        source = inspect.getsource(EnvPanel.Panel.build)
+        self.assertIn('text="Copy"', source)
+        self.assertIn("command=self.copy", source)
 
 
 if __name__ == "__main__":

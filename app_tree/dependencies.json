@@ -7,7 +7,21 @@
       "type": "folder",
       "path": "app",
       "kind": "required",
-      "why": "parse_Python.py and the modules it imports (FlowFile, PyComments, PyToFlow, FlowToPy, RoundTrip, Needs, Install, Console, OpenFile, Combine, InstallPanel, Stamp, Progress, Detect, Recover)"
+      "why": "parse_Python.py and the modules it imports (FlowFile, Language, PyComments, PyToFlow, FlowToPy, RoundTrip, Combine, Stamp, Needs, Install, InstallPanel, EnvPanel, ProjectEnv, ExtensionPanel, Console, OpenFile, Progress, WindowPlace, Detect, Recover)"
+    },
+    {
+      "name": "Language",
+      "type": "file",
+      "path": "app_tree/language/PYTHON/language.json",
+      "kind": "required",
+      "why": "the one place the parser names its language: project name, VFlow key, file extensions, entry program (Language.py reads it)"
+    },
+    {
+      "name": "Requirements",
+      "type": "file",
+      "path": "app_tree/requirements.txt",
+      "kind": "required",
+      "why": "the packages the project's own environment (folder app_tree/env, made on the first run) is built from; it stays beside that folder because Zygote never carries what is inside it"
     },
     {
       "name": "Version",
@@ -26,12 +40,13 @@
     {
       "name": "Black",
       "type": "runtime",
-      "path": "pip package black",
+      "path": "pip package black==26.10.1",
       "kind": "required",
       "why": "the parser writes the source in Black's shape before it reads it, and the check compares both sides after Black; without it the parser says so and stops",
       "imports": [
         "black"
-      ]
+      ],
+      "python": "3.10"
     },
     {
       "name": "Sample files",
@@ -181,6 +196,7 @@
   ],
   "never_copied": [
     ".zygote/user",
-    "any file.py.roundtrip.txt left by a run that was not perfect"
+    "any file.py.roundtrip.txt left by a run that was not perfect",
+    "app_tree/env (the built environment belongs to one computer; Zygote makes the folder itself)"
   ]
 }

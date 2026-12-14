@@ -1,7 +1,7 @@
 """InstallPanel - a window of its own that lists what the parser needs and installs what is missing, for a run that has no console to answer.
 Why: VFlow runs the parser with its own Python, often pythonw, which has no console and no input, so a console question can never be answered. This window is the question.
 What it shows: the Python that is running the parser (sys.executable), and every required runtime need from app_tree/dependencies.json, each with a checkbox. A missing one is marked MISSING and ticked; a found one says where it was found and is not ticked. One button: Install.
-What the button does (Luis's written authority of 2026-12-05, a flagged doctrine exception, see RELEASE_NOTES_PARSER_PYTHON_0.5.0.md): only after the person presses Install, ONE pip process at a time (`<sys.executable> -m pip install <package>`), only for the packages that are ticked and named in the dependencies file, into the Python that is running the parser, each started, waited for and finished before the next. Every pip line is shown in the window. When they end the check runs again; nothing is retried, nothing stays running. A failure stays in the window with pip's last lines.
+What the button does (Luis's written authority of 2026-12-05, a flagged doctrine exception, see the release notes of 0.10.0 and DOCTRINE.md Part 4): only after the person presses Install, ONE pip process at a time (`<sys.executable> -m pip install <package>`), only for the packages that are ticked and named in the dependencies file, into the Python that is running the parser, each started, waited for and finished before the next. Every pip line is shown in the window. When they end the check runs again; nothing is retried, nothing stays running. A failure stays in the window with pip's last lines.
 Closing the window (the red X) while pip runs stops that pip and ends. The check at the start only reads (find_spec); it starts nothing.
 Run returns True when nothing is missing afterwards, False when the window was closed or the install did not finish, and None when no window can be opened here (no display, no tkinter): the caller then keeps the console question."""
 
@@ -10,6 +10,7 @@ import importlib.util
 import subprocess
 import sys
 
+import Language
 import Needs
 
 SHOWN_LAST = 4  #   pip's last lines repeated under a failure
@@ -80,9 +81,9 @@ class Panel:
         """Make the window. Raises tk_module.TclError when there is no display."""
         self.tk = tk_module
         self.window = tk_module.Tk()
-        self.window.title("Parser_Python - what the parser needs")
+        self.window.title("%s - what the parser needs" % Language.get("name"))
         self.window.protocol("WM_DELETE_WINDOW", self.close)
-        tk_module.Label(self.window, text="Parser_Python needs something that is not installed in the Python that is running it.", anchor="w", justify="left").pack(fill="x", padx=10, pady=(10, 2))
+        tk_module.Label(self.window, text="%s needs something that is not installed in the Python that is running it." % Language.get("name"), anchor="w", justify="left").pack(fill="x", padx=10, pady=(10, 2))
         tk_module.Label(self.window, text="This Python: %s" % sys.executable, anchor="w", justify="left").pack(fill="x", padx=10, pady=(0, 8))
         missing_names = set(need.name for need in self.declaration.missing())
         for need in self.declaration.required():

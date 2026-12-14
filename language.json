@@ -1,0 +1,6 @@
+{
+  "name": "Parser_Python",
+  "key": "python.key",
+  "extensions": [".py", ".pyw"],
+  "entry": "app/parse_Python.py"
+}

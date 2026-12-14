@@ -1,2 +1,9 @@
 BackupVFC
 *.roundtrip.txt
+
+# What the program keeps for a person: this computer only, the README is tracked.
+/app_tree/user/*
+!/app_tree/user/README.md
+
+# What a chatbot generated through MCP (temp folder): never committed or shipped.
+/app_tree/temp/

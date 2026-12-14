@@ -253,3 +253,11 @@ plan (several builds are fine), flags an overloaded build, and starts.
 ## Part 4 — This project's rules and exceptions
 
 Nothing yet. A rule that belongs to this project alone, and every written exception to Parts 1 to 3 with its reason, is added here.
+
+**Written for this project (2026-12-11, build PARSER_PYTHON_0.10.0), from the stem cell - flagged, for Luis to approve or refuse**
+1. **Platform-specific code:** only `OpenFile.py` (Luis, 2026-12-04). No single Python call opens a file by association on three systems.
+2. **The screen size is read through Tk (`WindowPlace.Display`).** Authority: Luis, 2026-12-07 (Parser_CPP 0.0.6). A Tk root is made hidden, asked its size and destroyed, once per parse; no process, no timer; with no display the standard size is used.
+3. **The project's own environment (`ProjectEnv.py`, `EnvPanel.py`):** when `app_tree/env` exists one child process per run (it waits and returns the exit code); when it is missing and a need is absent, one button press or one typed YES builds it (`python -m venv`, then `pip install -r app_tree/requirements.txt`: two processes, once, one at a time, each waited for; closing the window stops it). The Python itself is never downloaded. Authority: Luis, 2026-12-08 (Parser_SCAD 0.0.6); the folder in the app tree with the requirements beside it, Parser_SCAD 0.0.19.
+4. **pip installs from `Install.py` and `InstallPanel.py`:** one pip per confirmed package, started only by a typed YES or the Install button, into the running Python. Authority: Luis, 2026-12-05.
+5. **A second Tk window, `ExtensionPanel.py`:** no process, no timer; ends only with a button or the red X. Authority: Luis, 2026-12-08.
+6. **The windows open whenever a screen exists,** also when a person could type in the console (it replaces the 0.5.0 rule "console first"). Reason: Luis, 2026-12-11, "if there is a screen it pops a Tk dialog; if there is none, the console".
