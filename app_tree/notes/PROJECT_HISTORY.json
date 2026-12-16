@@ -1,6 +1,6 @@
 {
   "started_with": "Z_2.17.2",
-  "last_upgraded_to": "Z_2.20.25.9",
+  "last_upgraded_to": "Z_2.20.25.41",
   "events": [
     {
       "when": "2026-11-21T13:46:08-06:00",
@@ -666,6 +666,11 @@
       "when": "2026-12-13T23:31:17-06:00",
       "zygote": "Z_2.20.25.9",
       "what": "Opened with Zygote Z_2.20.25.9 (before: Z_2.20.25.8; forward)"
+    },
+    {
+      "when": "2026-12-16T11:58:39-06:00",
+      "zygote": "Z_2.20.25.41",
+      "what": "Opened with Zygote Z_2.20.25.41 (before: Z_2.20.25.9; forward)"
     }
   ]
 }
