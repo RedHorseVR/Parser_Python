@@ -16,19 +16,20 @@ class TintedEngine(QIconEngine):
     """An icon that turns its source icon blue when (and only when) a size is asked for: Windows draws a folder icon through shell calls on the
     window's own thread, so every size that is made without being shown is time the tree does not answer."""
 
-    def __init__(self, source, hue=None):
+    def __init__(self, source, hue=None, stamp=False):
         super().__init__()
         self.source = source
         self.hue = hue
+        self.stamp = stamp
 
     def pixmap(self, size, mode, state):
-        return FolderTint.pixmap(self.source, size, mode, state, self.hue)
+        return FolderTint.pixmap(self.source, size, mode, state, self.hue, self.stamp)
 
     def paint(self, painter, rect, mode, state):
         painter.drawPixmap(rect, self.pixmap(rect.size(), mode, state))
 
     def clone(self):
-        return TintedEngine(self.source, self.hue)
+        return TintedEngine(self.source, self.hue, self.stamp)
 
 
 class PageIcon:
@@ -185,17 +186,34 @@ class FolderTint:
                     image.setPixelColor(x, y, color)
         return QPixmap.fromImage(image)
 
+    STAMP_SHARE = 0.5                                           # Z 2.20.25.62 (Luis): the Zygote stamp on a chat's folder is this share of the picture's side, in its lower right corner
+
     @classmethod
-    def pixmap(cls, icon, size, mode, state, hue=None):
-        """The tinted pixmap of one size, made once per icon, size and hue."""
-        key = (icon.cacheKey(), size.width(), size.height(), mode.value, state.value, hue)
+    def stamped(cls, pixmap):
+        """A copy of the pixmap with Zygote's own mark (assets/PNG/zygote.png) in the lower right corner: it says the folder belongs to Zygote (a chat's folder), not to the person."""
+        mark = QPixmap(str(core.system_picture('zygote.png')))
+        if mark.isNull() or pixmap.isNull():
+            return pixmap
+        side = int(min(pixmap.width(), pixmap.height()) * cls.STAMP_SHARE)
+        mark = mark.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        result = QPixmap(pixmap)
+        painter = QPainter(result)
+        painter.drawPixmap(pixmap.width() - mark.width(), pixmap.height() - mark.height(), mark)
+        painter.end()
+        return result
+
+    @classmethod
+    def pixmap(cls, icon, size, mode, state, hue=None, stamp=False):
+        """The tinted pixmap of one size, made once per icon, size, hue and stamp."""
+        key = (icon.cacheKey(), size.width(), size.height(), mode.value, state.value, hue, stamp)
         if key not in cls.cache:
-            cls.cache[key] = cls.recolor(icon.pixmap(size, mode, state), hue)
+            tinted = cls.recolor(icon.pixmap(size, mode, state), hue)
+            cls.cache[key] = cls.stamped(tinted) if stamp else tinted
         return cls.cache[key]
 
     @classmethod
-    def icon(cls, icon, hue=None):
-        return QIcon(TintedEngine(icon, hue))
+    def icon(cls, icon, hue=None, stamp=False):
+        return QIcon(TintedEngine(icon, hue, stamp))
 
 
 HELD_ROLE = Qt.UserRole + 41                                   # True for a locked item (or one inside a locked folder): the delegates underline its name
@@ -271,14 +289,14 @@ class Tint:
                 return QBrush(QColor(Theme.readable_on_base(color)))          # Z 2.19.126.29: the name is read on the window's base (a dark navy chat color was unreadable on the dark theme); the picture keeps the chat's own hue
             if role == Qt.DecorationRole and isinstance(value, QIcon):
                 shade = QColor(color)
-                return FolderTint.icon(value, (max(shade.hue(), -1), shade.saturation(), shade.value()))      # Z 2.19.126.51: the picture takes the chat's colour itself (a dark navy was a light blue before)
+                return FolderTint.icon(value, (max(shade.hue(), -1), shade.saturation(), shade.value()), stamp=True)      # Z 2.19.126.51: the picture takes the chat's colour itself (a dark navy was a light blue before)
         if self.is_app_tree_path(path):
             if role == Qt.ForegroundRole:
                 return QBrush(QColor(Theme.WORK_TEXT))
             return value                                      # its icon is the tree picture (app_tree.png), never recoloured
         if role == Qt.DecorationRole and isinstance(value, QIcon) and is_dir and not self.has_picture(path):
             if self.is_sacred_path(path, is_dir):
-                return FolderTint.icon(value)
+                return FolderTint.icon(value, stamp=chat is not None)
             if self.is_working_path(path):
                 return FolderTint.icon(value, Theme.WORK_HUE)
         if role == Qt.ForegroundRole:

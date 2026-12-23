@@ -133,5 +133,11 @@
       "selector": "[aria-label^=\"Message \"]",
       "label": "Message (\\d+) of (\\d+)"
     }
-  }
+  },
+  "command_colors": {
+    "dark": "#00e5ff",
+    "light": "#00838f"
+  },
+  "command_settle_ms": 6000,
+  "command_newest_turns": 3
 }

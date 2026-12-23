@@ -54,8 +54,8 @@ class Rebuild:
         return Item(COMMAND, 'The "zygote" command on the PATH', 'ok', 'starts this Zygote', False)
 
     def variables_item(self):
-        """Z 2.20.17: ZYGOTE_LOCATION and ZYGOTE_PYTHON, the two user variables every project shortcut names. Windows only for now (another system shows it as not needed)."""
-        label = 'The variables ZYGOTE_LOCATION and ZYGOTE_PYTHON'
+        """Z 2.20.17: ZYGOTE_LOCATION, ZYGOTE_PYTHON and ZYGOTE_PYTHONW, the user variables every project shortcut and setup rocket name. Windows only for now (another system shows it as not needed)."""
+        label = 'The variables ZYGOTE_LOCATION, ZYGOTE_PYTHON and ZYGOTE_PYTHONW'
         if os.name != 'nt':
             return Item(VARIABLES, label, 'ok', 'not used on this system yet', False, tickable=False)
         try:

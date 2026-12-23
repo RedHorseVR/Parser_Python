@@ -86,6 +86,17 @@ class Theme:
         return QColor(text).name()
 
     @classmethod
+    def button_rules(cls, mode=None):
+        """Z 2.20.25.68 (Luis): THE look of a button (the 3D gradient, the outline, hover, pressed, disabled), one text for the workbench (style() below) and for Zygote's own other programs (the MCP Portal):
+        `mode` names a palette ('light' for a window that is not Zygote's purple); None = the theme in use."""
+        c = cls.MODES[mode or cls.mode]
+        return f'''QPushButton {{ color: {cls.BUTTON_TEXT}; background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {c['button_top']}, stop:1 {c['button_bottom']});
+              border: 1px solid {c['outline']}; border-radius: 4px; padding: 5px 14px; min-height: 20px; }}
+QPushButton:hover {{ background: {c['hover']}; border-color: {c['highlight']}; }}
+QPushButton:pressed {{ background: {c['pressed']}; padding-top: 6px; padding-bottom: 4px; }}
+QPushButton:disabled {{ color: {c['disabled']}; }}'''
+
+    @classmethod
     def style(cls):
         c = cls.colors()
         bar = QColor(c['window'])
@@ -101,11 +112,7 @@ class Theme:
         tick_dash = core.ui_picture('dash_dark.png').as_posix()
         return f'''
 QToolBar {{ background: {c['window']}; border: none; spacing: 6px; }}
-QPushButton {{ color: {cls.BUTTON_TEXT}; background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {c['button_top']}, stop:1 {c['button_bottom']});
-              border: 1px solid {c['outline']}; border-radius: 4px; padding: 5px 14px; min-height: 20px; }}
-QPushButton:hover {{ background: {c['hover']}; border-color: {c['highlight']}; }}
-QPushButton:pressed {{ background: {c['pressed']}; padding-top: 6px; padding-bottom: 4px; }}
-QPushButton:disabled {{ color: {c['disabled']}; }}
+{cls.button_rules()}
 QPushButton#toolbutton, QPushButton#toolbutton:pressed {{ padding: 0 12px; min-height: 0; }}
 QWidget#chatsetup {{ background: #000000; }}
 QWidget#chatsetup QLabel {{ color: #e0e0e0; }}

@@ -15,8 +15,11 @@ class McpTunnel(QObject):
     address = Signal(str)          # the https address, once the program says it
     problem = Signal(str)          # a plain sentence: not found, could not start, ended
 
-    def __init__(self, program, pattern, parent=None):
+    AGAIN = 'press MCP out and in again to try once more'
+
+    def __init__(self, program, pattern, parent=None, again=AGAIN):
         super().__init__(parent)
+        self.again = again                                  # Z 2.20.25.64: what the person does to try once more (the MCP Portal says its own words)
         self.program = program
         self.pattern = re.compile(pattern)
         self.process = None
@@ -34,6 +37,7 @@ class McpTunnel(QObject):
 
     def start(self, port):
         """Starts the one process. Returns False (and says why through `problem`) when it cannot."""
+        self.stopping, self.output, self.url = False, '', ''       # Z 2.20.25.65: a tunnel that was stopped can be started again (the portal's Reset tunnel button)
         path = self.found()
         if path is None:
             self.problem.emit(f'The tunnel program "{self.program}" is not installed (it was not found on the PATH). The bridge works on this computer only until it is.')
@@ -67,7 +71,7 @@ class McpTunnel(QObject):
             self.url = ''
             lines = [line.strip() for line in self.output.replace('\r', '').split('\n') if line.strip()][-6:]
             said = ('\nThe program said:\n' + '\n'.join(lines)) if lines else '\nThe program printed nothing.'
-            self.problem.emit(f'The tunnel ended by itself (exit code {code}). Nothing is restarted: press MCP out and in again to try once more.{said}')
+            self.problem.emit(f'The tunnel ended by itself (exit code {code}). Nothing is restarted: {self.again}.{said}')
 
     def is_running(self):
         return self.process is not None and self.process.state() != QProcess.NotRunning
@@ -78,6 +82,8 @@ class McpTunnel(QObject):
         if self.process is None:
             return
         process, self.process = self.process, None
+        for signal, slot in ((process.readyRead, self.read), (process.errorOccurred, self.failed), (process.finished, self.ended)):
+            signal.disconnect(slot)                              # Z 2.20.25.65: the ended process says nothing more (a new one may already run in its place)
         if process.state() != QProcess.NotRunning:
             process.finished.connect(process.deleteLater)       # nothing waits: the UI thread never blocks on the program (Z 2.19.126.85)
             process.kill()

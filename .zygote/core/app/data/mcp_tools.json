@@ -12,7 +12,7 @@
     },
     {
       "name": "workbench_list",
-      "description": "Read the NAMES inside one folder of the workbench, only when you need the names (to open or show something, use workbench_select: it needs no list first). Folders end with a slash. The downloads folder and what is in it can be listed (read only). Zygote's other own folders (.git, .zygote, zip) are not shown.",
+      "description": "Read the NAMES inside one folder of the workbench, only when you need the names (to open or show something, use workbench_select: it needs no list first). Folders end with a slash. The downloads folder can be listed: a folder the person or a chatbot made in it works like any folder of the workbench, while the chats' own folders in it (chatbot_...) and the loose files are read only. Zygote's other own folders (.git, .zygote, zip) are not shown.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -105,7 +105,7 @@
           },
           "file": {
             "type": "string",
-            "description": "Optional: the file to run the tool on, relative to the workbench top. A file of the workbench needs a tool whose file says mcp_send_file is true; a file made with write_temp_file (in temp/) needs a tool whose file says mcp_chatbot_file is true."
+            "description": "Optional: the file to run the tool on, relative to the workbench top. The file must be inside one of the command's boundaries (list_commands shows them); a file made with write_temp_file is in temp/."
           },
           "flags": {
             "type": "array",
@@ -123,13 +123,13 @@
     },
     {
       "name": "write_temp_file",
-      "description": "Write a file you made (for example a code snippet) into the temp folder of Zygote's workbench; nothing else of the workbench can be written. Give a plain name (letters, numbers and underscores; spaces and dashes are turned into underscores; for example funny_shape.scad). A name already there gets _2, _3 ... and is never overwritten. Then run a tool on it with execute_command. The file is removed when MCP goes off. The temp folder appears only when a file is written.",
+      "description": "Write a file you made (for example a code snippet) into Zygote's workbench: into the temp folder (the default), or into the downloads folder when the name starts with downloads/ (downloads/notes.md, or downloads/my_files/notes.md: the folder is made). Nothing else of the workbench can be written, and the chats' own folders in downloads (chatbot_...) are read only. Give a plain name (letters, numbers, underscores and dots; spaces and dashes are turned into underscores; dots stay, so pingpong_tracer.py.vfc keeps its name). REWRITING: call this again with the SAME name to change the file: it is rewritten in place, so no name_2 or dash-number copies pile up (in downloads the old file first goes to the trash and can be put back). Keep one name per file and rewrite it. Write first; run it only when the person says where (VFlow, VClip). Then run a tool on it with execute_command, giving the path this tool answers with (commands run files in temp). Files in temp are removed when MCP goes off; files in downloads stay.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "The file name, for example funny_shape.scad (no folder)."
+            "description": "The file name, for example funny_shape.scad (temp), or downloads/funny_shape.scad (downloads). A folder may stand in front (ada_test/src/quick_sort.adb, downloads/my_files/a.md): it is made. Nothing outside temp and downloads can be written."
           },
           "content": {
             "type": "string",
@@ -139,6 +139,23 @@
         "required": [
           "name",
           "content"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "delete_temp_file",
+      "description": "Delete ONE file from the temp folder of Zygote's workbench (a file you made with write_temp_file or download_file). The person is asked first and must press Yes; the file goes to Zygote's trash. Nothing outside temp can be deleted, no folder, no command, no project file. Give the name write_temp_file printed (for example app_tree/temp/funny_shape.scad) or just funny_shape.scad.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The temp file's name, for example funny_shape.scad."
+          }
+        },
+        "required": [
+          "name"
         ],
         "additionalProperties": false
       }

@@ -13,11 +13,12 @@ from functional.core import ZygoteError
 
 
 class PtyIO:
-    def __init__(self, command, cwd, rows, cols):
+    def __init__(self, command, cwd, rows, cols, env=None):
         if not command:
             raise ZygoteError('Nothing to run: the command is empty.')
         self.command = [str(word) for word in command]
         self.cwd = str(cwd)
+        self.env = None if env is None else {str(key): str(value) for key, value in env.items()}      # Z 2.20.25.75: the project's variables for THIS program only (None: Zygote's own environment)
         self.rows = max(1, int(rows))
         self.cols = max(1, int(cols))
         self.stdout_callback = lambda data: None
@@ -73,7 +74,7 @@ class WindowsPty(PtyIO):
             raise ZygoteError('pywinpty is not installed in the Zygote environment. Run app_tree\\bat\\RUN.bat once so that it installs what '
                               '.zygote\\config\\requirements.txt lists.') from error
         try:
-            self.process = winpty.PtyProcess.spawn(self.command, cwd=self.cwd, dimensions=(self.rows, self.cols))
+            self.process = winpty.PtyProcess.spawn(self.command, cwd=self.cwd, env=self.env, dimensions=(self.rows, self.cols))
         except Exception as error:                                   # pywinpty raises several kinds; every one is shown
             raise ZygoteError(f'The program could not be started in the terminal: {error}. Command: {" ".join(self.command)}') from error
         self.running = True
@@ -128,7 +129,7 @@ class PosixPty(PtyIO):
         import termios
         master, slave = pty.openpty()
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', self.rows, self.cols, 0, 0))
-        env = dict(os.environ, TERM=os.environ.get('TERM', 'xterm-256color'), COLUMNS=str(self.cols), LINES=str(self.rows))
+        env = dict(self.env if self.env is not None else os.environ, TERM=os.environ.get('TERM', 'xterm-256color'), COLUMNS=str(self.cols), LINES=str(self.rows))
         try:
             self.process = subprocess.Popen(self.command, stdin=slave, stdout=slave, stderr=slave, cwd=self.cwd, env=env,
                                             start_new_session=True, close_fds=True)
@@ -180,6 +181,6 @@ class PosixPty(PtyIO):
             self.process.kill()
 
 
-def make_pty(command, cwd, rows, cols):
+def make_pty(command, cwd, rows, cols, env=None):
     """The right PtyIO for this system (not started)."""
-    return (WindowsPty if os.name == 'nt' else PosixPty)(command, cwd, rows, cols)
+    return (WindowsPty if os.name == 'nt' else PosixPty)(command, cwd, rows, cols, env)

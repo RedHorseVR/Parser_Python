@@ -79,3 +79,20 @@ Z_2.20.21: LocationLine.head can be lifted into the header (lift_head/drop_head)
 - Z_2.20.25.38: start Log line about a missing kept copyZ_2.20.25.39: one page script (cards_script); handoff_script() removed; CardFinder.offered/unoffered; keep_pulled_zip returns 4 values.
 Z_2.20.25.40: View.start makes copies (terminal); run_in_console never asks; tell_copy; BusySplash uses the Cylon eye.
 Z_2.20.25.41: core.find_runner skips Store entries; entry_command_why; run_project logs the words.
+Z_2.20.25.42: Git settings box (Create buttons, address note, github button), Open remote URL, first-commit bubble.
+Z_2.20.25.43: save_frame.SaveFrameDialog; GitSettingsDialog (three steps), GitTransferDialog, GitCommitDialog; Commit yellow and bubble; Git menu items.
+Z_2.20.25.44: log_tools.delete_logs empties first (win_repair.empty_first).
+Z_2.20.25.45: dialogs.HardUpdateDialog and WiringDialog; main_window hard_update, show_wiring, wiring_repair; Configuration > Zygote wiring; the Cylon eye (run_busy) on core update and ZIP install.
+Z_2.20.25.46: dialogs.GitStatusDialog, ReportDialog, WiringDialog (one window, no repair button); main_window git_status, scan_and_repair, show_wiring; callout.LitHint(above=True).
+Z_2.20.25.47: dialogs.ReportDialog(rescan), GitStatusDialog tree; busy_create.place_over_header; main_window.run_setup_rocket.
+Z_2.20.25.48: log_tools.LogContext; LogButtons(crash=); project_log.log_crash_text; chatbot_panel.scan_told.
+- 49: shortcut_target, rocket log/--stay, AutoSendDialog send only, launcher_dropped, README setup note.
+- 50: ChatbotPage.page_noise (Permissions-Policy lines dropped).
+
+Z_2.20.25.51: crashlog.py is the one big catch (Restart / Shut down / Revert); main.py accepts --reason.
+
+Z_2.20.25.52: card_found says a partly drawn page and asks nothing; explain_grey names a helper window.
+
+Z_2.20.25.53: busy_create.BusyEye replaces BusySplash and place_over_header (target header / workbench / browser, anchor); every floating busy eye is this class.
+Z_2.20.25.54: core.stage_zip / apply_staged / staged_version (staged core of this Zygote); MainWindow.staged_landed, apply_staged_core, restart_words.
+Z_2.20.25.55: BusyEye follows its host window through an event filter (no timer).

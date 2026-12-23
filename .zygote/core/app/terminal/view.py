@@ -1,6 +1,6 @@
 """The terminal contract. An adapter (one module per terminal package) subclasses `TerminalView` and fills in the methods.
 
-    start(command, cwd)   run the command (a list of words) in the terminal, in the folder cwd; one program per call
+    start(command, cwd, env=None)   run the command (a list of words) in the terminal, in the folder cwd; one program per call. env (Z 2.20.25.75): the whole environment of THIS program only (None: Zygote's own)
     send_text(text)       type text into the running program (as if typed; the caller adds the Enter)
     stop(force=False)     end the running program (a second call forces it; force=True forces at once)
     clear_view()          empty what is shown; never touches any saved log
@@ -21,7 +21,7 @@ class TerminalView(QWidget):
     output = Signal(str)
     send_wanted = Signal(str)                                      # right-click > Send to Main: the selected text, else the whole screen (an adapter may leave it unused)
 
-    def start(self, command, cwd):
+    def start(self, command, cwd, env=None):
         raise NotImplementedError('a terminal adapter must define start')
 
     def send_text(self, text):

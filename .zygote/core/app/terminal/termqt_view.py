@@ -225,13 +225,13 @@ class View(TerminalView):
         """(rows, columns) the screen shows now. termqt calls the length of a row `row_len` (= columns) and of a column `col_len` (= rows)."""
         return max(self.screen.col_len, 1), max(self.screen.row_len, 1)
 
-    def start(self, command, cwd):
+    def start(self, command, cwd, env=None):
         """Z 2.20.25.40 (Luis, the biggest blocker, authority for the processes granted): a program started while another runs is a COPY: it never asks and never stops the other.
         Every copy is its own pty (one reader thread each, ended with its program; the pty helper of Windows is the one already authorized per program) and prints to
         this one screen. The first program holds `io`; later ones live in `copies`. A copy ends by its own end, by Stop (ends every copy) or by closing Zygote."""
         self.copies = [one for one in self.copies if one.is_alive()]           # an ended copy is forgotten here, nowhere else (no cache, no later fix-up)
         rows, cols = self.size()
-        io = make_pty(command, cwd, rows, cols)
+        io = make_pty(command, cwd, rows, cols, env)
         io.stdout_callback = self.got_output
         io.terminated_callback = self._ended.emit
         if self.io is not None and self.io.is_alive():

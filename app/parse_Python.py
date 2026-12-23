@@ -3,7 +3,7 @@ r"""parse_Python - a Python file in, a flow code file out, and a check that the 
 	python app\parse_Python.py --open <file.py>    the same, then open the flow file the way the system opens it (a perfect parse only)
 	python app\parse_Python.py <file.py> --no-combine [types]   the combine is ON by default (0.9.0): every run of two or more set or process row, in any mix, is wrapped in an inline box; this switches it off, or (with types) keeps those types out of the boxes
 	python app\parse_Python.py <file.py> --combine [types | all] choose the types (none named: set, process; output and event only when named; all: every linear type)
-	python app\parse_Python.py --version           print the version and stop
+	python app\parse_Python.py --version           print the project name, the version and the Zygote version, and stop
 1. Black writes the source in one shape (in memory: the file you give is never changed).
 2. The AST of that text is walked once and written as rows: <file.py>.vfc, next to the file (PyToFlow). If that file is already there it is overwritten with no question (Stamp.py: a flow file edited after VFlow's last export is kept first as <file.py>.bak.vfc).
 3. The check reads the .vfc back, writes the Python it stands for, runs Black on that, and compares it with step 1. An empty difference is a perfect round trip; any difference is printed, and the export is saved as <file.py>.roundtrip.txt so it can be looked at.
@@ -41,7 +41,9 @@ COMBINE = "--combine"
 NO_COMBINE = "--no-combine"
 NO_COMBINE_ALSO = "--nocombine"  #   the same flag spelled without the hyphen
 VERSION = "--version"
-VERSION_FILE = os.path.join(Needs.ROOT, ".zygote", "VERSION.txt")
+VERSION_FILE = os.path.join(Needs.ROOT, ".zygote", "VERSION.txt")  #   line one the version, line two the project name
+CORE_VERSION_FILE = os.path.join(Needs.ROOT, ".zygote", "core", "VERSION.txt")  #   line one the Zygote IDE version that built it
+ABSENT = "?"  #   a line that cannot be read says so: nothing is guessed
 HELP = """parse_Python: a Python file in, a flow code file (.vfc) out, and a check that the flow file says the same thing.
 
     python app\\parse_Python.py <file.py>           parse, print, stop
@@ -55,7 +57,7 @@ HELP = """parse_Python: a Python file in, a flow code file (.vfc) out, and a che
                                                    By default runs of two or more set or process rows are wrapped in an inline box (a bare --combine means the same);
                                                    each row keeps its old type in its comment. --no-combine wins when a type is in both.
                                                    Put the file before the flags, or end the types with another flag.
-    python app\\parse_Python.py --version           print the version and stop
+    python app\\parse_Python.py --version           print the project name, the version and the Zygote version, and stop
 
 The file you give is never changed. The flow file is written next to it as <file.py>.vfc and overwritten if it is already there; no question is asked.
 If the code file carries VFlow's export stamp and the flow file on disk was edited after that export, the old flow file is kept once as <file.py>.bak.vfc first.
@@ -271,15 +273,28 @@ def run(path, combine=Combine.DEFAULT, chooser=None):
     return PARSED_LINE % (written, flow_path)
 
 
-def say_version():
-    """The version, from the one place a release number lives; stops loudly when it cannot be read."""
+def first_line(path, number=0):
+    """Line `number` (from 0) of a small text file, stripped; ABSENT when the file or the line is not there."""
     try:
-        with open(VERSION_FILE, "r", encoding="utf-8") as handle:
-            print(handle.readline().strip())
-    except OSError as problem:
-        print("parse_Python: the version cannot be read: %s" % problem)
-        return 1
+        with open(path, "r", encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return ABSENT
+    return lines[number].strip() if number < len(lines) and lines[number].strip() else ABSENT
+
+
+def say_version():
+    """Three lines, then exit 0: the project name, the version, the Zygote IDE version. Each is read from the project's own files; a line that is not there prints ?."""
+    print(first_line(VERSION_FILE, 1))
+    print(first_line(VERSION_FILE, 0))
+    print(first_line(CORE_VERSION_FILE, 0))
     return 0
+
+
+def version_alone(args):
+    """--version stands alone: with a file or another switch it is one line and exit code 2."""
+    print("--version stands alone, it cannot be used with: %s" % " ".join(word for word in args if word != VERSION))
+    return 2
 
 
 def read_arguments(args):
@@ -361,6 +376,8 @@ def main(argv):
     args = argv[1:]
     if args == [VERSION]:
         return say_version()
+    if VERSION in args:
+        return version_alone(args)
     found = read_arguments(args)
     if found is None:
         return no_input(args)

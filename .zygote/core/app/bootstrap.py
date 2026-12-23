@@ -16,6 +16,8 @@ import threading
 import venv
 from pathlib import Path
 
+import win_repair
+
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOYED = (ROOT / 'deploy.json').is_file()                 # a folder Deploy made: its start script built the environment in .venv (the folder's own data says what it is)
 ENV = ROOT / '.venv' if DEPLOYED else ROOT / '.zygote' / 'env'
@@ -42,10 +44,9 @@ def env_moved_reason():
         return 'The environment has no Python of its own yet.'
     config = ENV / 'pyvenv.cfg'
     if config.is_file():
-        for line in config.read_text(encoding='utf-8').splitlines():
-            if line.split('=')[0].strip() == 'home':
-                if not Path(line.split('=', 1)[1].strip()).is_dir():
-                    return f'The Python this environment was made from is not on this computer ({line.split("=", 1)[1].strip()}).'
+        problem = win_repair.cfg_problem(config)               # Z 2.20.25.44: a stray quote, the Store alias or a Python that is not here
+        if problem:
+            return f'The Python this environment was made from cannot be used here: {problem}.'
     return None
 
 

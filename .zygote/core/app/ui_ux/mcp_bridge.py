@@ -15,12 +15,10 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, Signal
 
 from functional import core
-from functional.mcp_router import McpRouter, RouterError
+from functional.mcp_owner import RoutingOwner, WAIT_SECONDS
 from functional.mcp_server import McpToolError
 
-WAIT_SECONDS = 20                                              # how long the server waits for the window (a dialog may be open)
 LIST_LIMIT = 300                                               # most names workbench_list returns
-TOOLS_FILE = Path(__file__).resolve().parents[1] / 'data' / 'mcp_tools.json'
 
 
 class Job:
@@ -289,14 +287,39 @@ class BridgeTools:
         return f'Selected file: {self.relative(Path(file)) if file else "(none)"}\nFolder shown: {shown}'
 
     def write_temp_file(self, arguments, job):
-        """The one place the bridge writes: a file the chatbot made goes into the temp folder of the workbench under a plain name (a number is added on a clash). Nothing is overwritten."""
+        """The one place the bridge writes: a file the chatbot made goes into temp, or into downloads when its name starts with downloads/ (Z 2.20.25.63, Luis). A name that is already there is REWRITTEN in place
+        (never a name_2 copy); in downloads the old file first goes to the trash. Only what is written in temp is removed when MCP goes off; downloads is the person's and stays."""
         try:
-            written = core.write_temp_file(self.project(), arguments.get('name', ''), arguments.get('content', ''))
+            written, replaced = core.write_work_file(self.project(), arguments.get('name', ''), arguments.get('content', ''), replace=True)
         except core.ZygoteError as error:
             raise McpToolError(str(error)) from error
-        self.written.append(written)
-        self.window.say(f'MCP: a chatbot file was written: {written}')
-        return f'Written {written}. Run a tool on it with execute_command (file: "{written}"). It is removed when MCP goes off.'
+        in_temp = core.under(written, core.temp_rel(core.clean_path(self.project())))
+        if in_temp and written not in self.written:
+            self.written.append(written)
+        self.window.say(f'MCP: a chatbot file was {"rewritten" if replaced else "written"}: {written}')
+        if in_temp:
+            return f'{"Rewritten" if replaced else "Written"} {written}. Run a tool on it with execute_command (file: "{written}"). It is removed when MCP goes off.'
+        return f'{"Rewritten" if replaced else "Written"} {written}.' + (' The old file is in the trash.' if replaced else '') + ' It stays in downloads when MCP goes off.'
+
+    def delete_temp_file(self, arguments, job):
+        """Z 2.20.25.60 (Luis): the one delete of the bridge: one FILE of the temp folder, only after the person presses Yes in a question that names it. It goes to Zygote's trash (it can be put back).
+        Nothing outside temp, no folder, no command and no project file can be named: the same gate as a run, with the temp boundary."""
+        project = self.project()
+        try:
+            path = core.check_inside_boundary(project, 'temp', arguments.get('name', ''))
+        except core.ZygoteError as error:
+            self.window.say(f'MCP: delete refused on {arguments.get("name", "")}: {error}')
+            raise McpToolError(str(error)) from error
+        from PySide6.QtWidgets import QMessageBox
+        if QMessageBox.question(self.window, 'Delete', f'The chatbot asks to delete the temp file {path.name}. It goes to the trash. Delete?') != QMessageBox.Yes:
+            self.window.say(f'MCP: delete of {path.name} was declined by the person.')
+            raise McpToolError(f'The person pressed No: {path.name} was not deleted.')
+        try:
+            core.trash_path(core.clean_path(project), path)
+        except core.ZygoteError as error:
+            raise McpToolError(str(error)) from error
+        self.window.say(f'MCP: temp file deleted (to the trash): {path.name}')
+        return f'Deleted {path.name} (it is in the trash).'
 
     def download_file(self, arguments, job):
         """Z 2.19.126.71: the file the chatbot made in its chat is downloaded THROUGH THE CHAT PAGE of this window (the page is signed in; nothing travels through the connector) into the chat's own
@@ -323,9 +346,15 @@ class BridgeTools:
     def clear_temp(self):
         """MCP went off (a button press): the files this session wrote are removed, and the temp folder when it is then empty. Files of other origin are never touched."""
         project = core.clean_path(self.project())
+        temp = project / core.temp_rel(project)
         for rel in self.written:
             try:
-                (project / rel).unlink()
+                path = project / rel
+                path.unlink()
+                for folder in path.parents:                                  # a subfolder this session made goes when it is empty (never one with other files)
+                    if folder == temp or temp not in folder.parents:
+                        break
+                    folder.rmdir()
             except OSError:
                 pass
         self.written = []
@@ -339,9 +368,10 @@ class BridgeTools:
         for file_name, tool, problem in core.all_commands(self.project()):      # Z 2.19.126.77: the Zygote commands too, read fresh on every call
             if tool is None:
                 lines.append(f'{file_name}: cannot be read ({problem})')
-            elif tool['mcp']:
+            elif tool['mcp'] and tool['use']:
                 takes = 'takes a file (optional)' if tool['input'] == 'file' and tool['optional'] else ('takes a file' if tool['input'] == 'file' else 'takes no file')
-                lines.append(f'{tool["name"]}: {takes}{"; a file may be named" if tool["mcp_send_file"] else "; runs on the selected file only"}{"; may run on a file made with write_temp_file" if tool["mcp_chatbot_file"] else ""}{"; flags allowed: " + " ".join(tool["mcp_flags"]) if tool["mcp_flags"] else ""}')
+                where = ', '.join(tool['boundary'])
+                lines.append(f'{tool["name"]}: {takes}{"; a file may be named, inside: " + where if tool["boundary"] else "; runs on the selected file only" if tool["input"] == "file" else ""}{"; flags allowed: " + " ".join(tool["mcp_flags"]) if tool["mcp_flags"] else ""}')      # Z 2.20.25.69 (Luis): the send-file and chatbot-file ticks are gone; the boundaries are the one gate
         return '\n'.join(lines) or 'No command allows the bridge (a command file says "mcp": true to allow it).'
 
     def execute_command(self, arguments, job):
@@ -350,21 +380,31 @@ class BridgeTools:
             tool = core.find_folder_tool(project, arguments.get('name', ''))
         except core.ZygoteError as error:
             raise McpToolError(str(error)) from error
+        if not tool['use']:
+            raise McpToolError(f'The command "{tool["name"]}" is switched off (its Use tick is off in Command settings).')
         if not tool['mcp']:
             raise McpToolError(f'The command "{tool["name"]}" is not allowed for the bridge (its file says "mcp": false).')
         if arguments.get('file'):
-            wanted = self.inside(arguments['file'], 'execute_command')
-            made = core.project_relative(core.clean_path(project), wanted) or ''
-            from_temp = made.startswith(core.temp_rel(project) + '/')
-            if from_temp and not tool['mcp_chatbot_file']:
-                raise McpToolError(f'The command "{tool["name"]}" does not take a file the chatbot made (its file says "mcp_chatbot_file": false).')
-            if not from_temp and not tool['mcp_send_file']:
-                raise McpToolError(f'The command "{tool["name"]}" does not take a file from the bridge (its file says "mcp_send_file": false). Select the file in the workbench instead.')
+            try:
+                checked = core.check_inside_boundary(project, tool['boundary'], arguments['file'])      # Z 2.20.25.56 (Luis): the one gate: no "..", the real path inside the command's boundary (Z 2.20.25.60: it says which spelling it took)
+            except core.ZygoteError as error:
+                self.window.say(f'MCP: refused {tool["name"]} on {arguments["file"]}: {error}')
+                raise McpToolError(str(error)) from error
+            wanted = self.inside(checked.relative_to(core.clean_path(project).resolve()).as_posix(), 'execute_command')      # Z 2.20.25.60: the path the gate took, from the project top, never looked for in the shown folder
             if not wanted.is_file():
                 raise McpToolError(f'execute_command: "{arguments["file"]}" is not a file of the workbench.')
             file = str(wanted)
         else:
             file = self.window.selected_file() if tool['input'] == 'file' else ''
+            if tool['input'] == 'file' and not file and not tool['optional']:
+                self.window.say(f'MCP: refused {tool["name"]}: the command works on a file and none was given or selected.')
+                raise McpToolError(f'Refused by the selection rule: the command "{tool["name"]}" works on a file. None was named (file) and the workbench has no file selected (workbench_selected shows what is). Give file: "app_tree/temp/<name>".')
+            if file:
+                try:
+                    core.check_inside_boundary(project, tool['boundary'], file)                  # the selected file is a path too: the same gate
+                except core.ZygoteError as error:
+                    self.window.say(f'MCP: refused {tool["name"]} on the selected file: {error}')
+                    raise McpToolError(str(error)) from error
         flags = list(arguments.get('flags') or [])
         for one in flags:
             if one not in tool['mcp_flags']:
@@ -377,10 +417,6 @@ class BridgeTools:
             raise McpToolError(f'The command "{tool["name"]}" did not start (see the Zygote log).')
         copy = getattr(self.window, 'last_copy_sentence', '')               # Z 2.20.25.40 (Luis): the bridge says which copy it started, and its version
         return f'Executing {tool["name"]}{" on " + self.relative(Path(file)) if file else " (no file)"}: it runs in the Console tab.' + (f' {copy}' if copy else '')
-
-
-TOKEN_WORDS = 'The token Zygote typed into the chat for this project, exactly as sent. It stays the same for the whole session (pressing the MCP button again gives the same one) and is used together with the project name.'
-PROJECT_WORDS = 'The project name Zygote typed into the chat together with the token. The name decides which Zygote window answers.'
 
 
 class WindowSide(QObject):
@@ -438,62 +474,19 @@ class WindowSide(QObject):
         self.tools_run.clear_temp()
 
 
-class ZygoteBridge(WindowSide):
-    """The owner the server talks to (on the server's thread). Z 2.19.126.77: it routes a call by the project name it carries (functional/mcp_router.py)."""
+class ZygoteBridge(WindowSide, RoutingOwner):
+    """The owner the server talks to (on the server's thread). Z 2.19.126.77: it routes a call by the project name it carries (functional/mcp_owner.py, shared with the MCP Portal)."""
 
     def __init__(self, window, session, project_name=''):
         super().__init__(window, project_name)
-        self.session = session                                 # the one-use token and the fingerprint (mcp_session.McpSession)
-        self.router = McpRouter(project_name)                  # which window answers: the one whose project name the call carries
-        self.definitions = self.read_definitions()
+        self.setup_routing(session, project_name)              # the one-use token and the fingerprint (mcp_session.McpSession), the router, the tool list
 
     def payload(self):
         """The answer to a Zygote window's check of the port: who started this bridge and when. Never the token."""
         return dict(self.started_by)
 
-    def token_for(self, project):
-        """The token of a project (asked on this computer only): made once, the same every time after."""
-        return self.session.token_for(project)
-
-    @staticmethod
-    def read_definitions():
-        """The tools of data/mcp_tools.json, each with the `project` and `token` arguments every call needs added to its input (Z 2.19.126.62)."""
-        try:
-            tools = json.loads(TOOLS_FILE.read_text(encoding='utf-8'))['tools']
-        except (OSError, ValueError, KeyError) as error:
-            raise core.ZygoteError(f'The MCP tool list cannot be read ({TOOLS_FILE}): {error}') from error
-        for one in tools:
-            schema = one['inputSchema']
-            schema.setdefault('properties', {})['token'] = {'type': 'string', 'description': TOKEN_WORDS}
-            schema['properties']['project'] = {'type': 'string', 'description': PROJECT_WORDS}
-            schema['required'] = list(schema.get('required', [])) + ['project', 'token']
-        return tools
-
-    # ---- the server's side (any thread) ---------------------------------------------------------------------------------------------
-    def version(self):
-        return core.installed_version()
-
-    def tools(self):
-        return self.definitions
-
-    def call(self, name, arguments):
-        if not any(one['name'] == name for one in self.definitions):
-            raise McpToolError(f'Zygote has no tool "{name}". Tools: {", ".join(one["name"] for one in self.definitions)}.')
-        arguments = dict(arguments or {})
-        token, project = arguments.pop('token', None), arguments.pop('project', None)
-        if not self.session.accept(project, token):             # nothing runs: the name and its token are the pair (Z 2.19.126.77)
-            reason = self.session.why_refused(project, token)
-            self.note(f'MCP: a call to {name} was REFUSED: {reason}.')
-            raise McpToolError(f'Refused: {reason}. Do not guess another token. Ask the user to press the green MCP button in the Zygote window of the project: it types the project name and the current token into this chat.')
-        try:
-            remote = self.router.target(project)
-        except RouterError as error:
-            raise McpToolError(str(error)) from error
-        if remote is not None:                                  # the project is held by another Zygote window: it answers from its own workbench and tools
-            text, failed = self.routed(remote, name, arguments)
-            if failed:
-                raise McpToolError(text)
-            return text
+    def call_here(self, name, arguments):
+        """A call for the owner's own project: the window runs it on its own thread."""
         job = Job(name, arguments)
         self.job_ready.emit(job)
         if not job.done.wait(WAIT_SECONDS):
@@ -502,18 +495,6 @@ class ZygoteBridge(WindowSide):
         if job.failed:
             raise McpToolError(job.text)
         return job.text
-
-    def routed(self, remote, name, arguments):
-        """The call goes to the attached window of the project; its words (or its refusal) come back. Returns (text, failed); call() raises a failure."""
-        self.note(f'MCP: {name} routed to the window of project {remote.project} (its name was in the call).')
-        try:
-            text, failed = self.router.send(remote, name, arguments, WAIT_SECONDS)
-        except RouterError as error:
-            text, failed = str(error), True
-        return text, failed
-
-    def window_answered(self, window_id, call_id, text, failed):
-        return self.router.answer(window_id, call_id, text, failed)
 
     def shut_down(self):
         """The bridge goes: the attached windows are let go, then every job still waiting is told so."""

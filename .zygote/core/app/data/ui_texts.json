@@ -8,10 +8,12 @@
   "location_grey": "#8a8a8a",
   "chat_link_label": "Chat link:",
   "core_label": "Core {version}",
+  "core_staged_label": "Core {running}, staged for {staged}",
+  "core_staged_tip": "The new core waits in .zygote/staged. Nothing of the running program has changed; Restart starts it.",
   "core_copy_label": "Runs {running}, copy {copy}: restart updates",
   "core_copy_tip": "This window runs the installed Zygote ({running}). This project's core copy ({copy}) is only a record that travels in ZIPs: the next restart updates it. Nothing to press.",
   "project_icon_drop": "{count} dropped item(s) were not opened. Double-click this icon to open the project; dragging and dropping onto a project icon is not supported. Drop it on the Zygote icon instead.",
-  "core_updated_splash": "Core updated in {project}: {old} to {new}\nClick to continue",
+  "core_updated_splash": "Core updated in {project}: {old} to {new}",
   "stale_title": "Zygote must restart",
   "stale_text": "Zygote's files on disk are {disk}, but this window is still running {running}. They no longer fit together, so this window cannot go on safely.\n\nRestart opens Zygote again on this project with the new files. Close just closes this window.",
   "stale_restart": "Restart",
@@ -34,5 +36,12 @@
   "new_project_keep_out_file_tip": "Tick to keep this file out of the ZIP that goes to the chat. It still comes into the project as it is.",
   "creating_busy": "Analyzing your files and making the project…",
   "sending_busy": "Working on your project …",
-  "deploying_busy": "Deploying the program…"
+  "deploying_busy": "Deploying the program…",
+  "installing_busy": "Installing the ZIP …",
+  "core_updating_busy": "Updating the project's core …",
+  "core_applying_busy": "Applying the staged core: please wait. Zygote is not frozen; it restarts when this is done.",
+  "git_reading_busy": "Reading the changes of the project from Git.",
+  "deploy_bubble": "Make a package of the open project that can run under Zygote on another computer.",
+  "mcp_off_bubble": "This turns on the ability to start an MCP server. It does not start one itself.",
+  "mcp_on_tip": "Sends a token message to the chatbot so that it connects through the local server."
 }

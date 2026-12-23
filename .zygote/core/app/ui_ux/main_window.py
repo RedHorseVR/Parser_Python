@@ -20,18 +20,19 @@ from pathlib import Path
 import shiboken6
 
 from PySide6.QtCore import QCoreApplication, QDir, QEvent, QMimeData, QModelIndex, QPoint, QPointF, QRect, QSize, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap, QPixmapCache, QPolygonF, QShortcut
+from PySide6.QtGui import QDesktopServices, QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap, QPixmapCache, QPolygonF, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QListView, QMainWindow, QMenu,
                                QHBoxLayout, QInputDialog, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QToolBar, QToolButton,
                                QTreeView, QVBoxLayout, QWidget)
 
 import crashlog
 from functional import core
-from functional import cleanup, languages, own_env, restructure, git_tools, renaming, old_setup
+from functional import zcommands
+from functional import os_open, os_launcher, cleanup, languages, own_env, restructure, git_tools, renaming, old_setup, env_vars
 from functional.rebuild import Rebuild
 from functional.chat_places import ChatPlaces
 import terminal
-from ui_ux.busy_create import create_with_splash, run_busy
+from ui_ux.busy_create import BusyEye, cover, create_with_splash, run_busy
 from ui_ux.commit_runner import CommitRunner
 from ui_ux.agents_window import AgentsWindow
 from ui_ux.ai_window import AIWindow
@@ -43,6 +44,8 @@ from functional.mcp_session import McpSession
 import tunnelfetch
 from ui_ux.mcp_tunnel import McpTunnel
 from ui_ux.mcp_bridge import ZygoteBridge
+from ui_ux.json_menu import JsonMenu
+from ui_ux.link_dialog import LinkProjectDialog
 from ui_ux.mcp_attached import AttachedBridge
 from ui_ux.mcp_allow import START_SCRIPT, STOP_SCRIPT
 from ui_ux.mcp_button import McpButton
@@ -51,6 +54,8 @@ from ui_ux.help_window import HelpWindow
 from ui_ux.folder_scout import FolderScout
 from ui_ux.marks_scout import MarksScout
 from ui_ux.mcp_scout import McpScout
+from ui_ux.project_watcher import ProjectWatcher
+from ui_ux.upkeep import StatusUpkeep
 from ui_ux.debug_control import DebugControl
 from ui_ux.code_window import DropToCode
 from ui_ux.instance import InstanceGuard, bring_to_front, flash
@@ -58,10 +63,11 @@ from ui_ux.chatbot_settings import ChatbotSettingsDialog
 from ui_ux.developer_settings import DeveloperSettingsDialog
 from ui_ux.language_editor import LanguageEditor
 from ui_ux.dialogs import serious_question
-from ui_ux.dialogs import SkippedNamesDialog, NameCardDialog, AboutDialog, ConfirmProjectDialog, DeployDialog, GitSettingsDialog, HeldFilesDialog, HistoryWindow, IconsDialog, LayoutDialog, StartDialog, NewProjectDialog, MakeZipDialog, OpenProjectDialog, PreferencesDialog, ProjectSettingsDialog, IconsPanel, RebuildDialog, RevertDialog, TestsDialog, ToolsDialog, CleanupDialog, ZipPreviewDialog
+from ui_ux.chat_buttons import ChatButtons
+from ui_ux.dialogs import SkippedNamesDialog, NameCardDialog, AboutDialog, ConfirmProjectDialog, DeployDialog, GitSettingsDialog, GitTransferDialog, GitCommitDialog, GitStatusDialog, HardUpdateDialog, ReportDialog, WiringDialog, HeldFilesDialog, HistoryWindow, IconsDialog, LayoutDialog, StartDialog, NewProjectDialog, MakeZipDialog, OpenProjectDialog, PreferencesDialog, ProjectSettingsDialog, IconsPanel, RebuildDialog, RevertDialog, TestsDialog, ToolsDialog, CleanupDialog, ZipPreviewDialog
 from ui_ux.lazy_model import LazyModel
 from ui_ux.models import FolderTint, ProjectModel, ProjectOnlyProxy
-from ui_ux.header_place import HeaderPlace
+from ui_ux.header_place import HeaderPlace, full_size
 from ui_ux.location_line import LocationLine
 from ui_ux.missing_module import MissingModuleDialog
 from ui_ux.toast import ClickCloser, Toast
@@ -70,7 +76,7 @@ from ui_ux import construction
 from ui_ux.tooltips import TipFilter, ToolsLabel
 from ui_ux.panels import PictureButton, TitledPanel
 from ui_ux.project_log import ProjectLogPage
-from ui_ux.log_tools import LogButtons
+from ui_ux.log_tools import LogButtons, LogContext
 from shiboken6 import isValid
 from ui_ux.callout import CalloutBubble, LitHint, MenuCallouts
 from ui_ux.first_run import FirstRunGuide
@@ -115,6 +121,7 @@ class MainWindow(QMainWindow):
     HEADER_ICON = 64                                              # the program icon at the right of the header, in pixels
 
     working_space_ready = Signal()                                 # the project's folder is in the folder view and in the tree
+    helper_build_wanted = Signal()                                 # Z 2.20.25.74: the next waiting helper's view is to be made (queued: the window handles its events between two views)
 
     deploy_zip = False                                          # Z 2.19.126.30: this Deploy also makes the hand-off ZIP (set by the Deploy window from its sticky tick; the tick itself is kept per project, Z 2.19.126.35)
 
@@ -122,9 +129,11 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.restarting = False                                   # Z 2.19.123: a restart is under way: the window ends without a question and lets its name go first
         self.restart_box = None                                   # Z 2.19.124.3: the one 'Restart required' box of this window (not modal), None when it is not showing
+        self.setup_box = None                                     # Z 2.20.25.83: the one 'Setup must be run' box of this window (not modal), None when it is not showing
         self.stale_open = False                                   # Z 2.19.119: the Restart / Close question of a window whose files changed under it has been asked
         TipFilter.install()                                        # every tip wrapped and on screen; a disabled button still shows its tip
         self.project = None
+        self.core_setup_done = None                                # Z 2.20.25.97: the project whose Setup ran for the current core update (once per update)
         self.core_notice = None                                    # Z 2.19.120: set when the project's core copy was refreshed at open; the splash shows it
         self.drop_row = ''                                         # Z 2.19.126.17: the folder row a drop from the desktop landed on (the view tells it just before the drop is handled)
         self.layout_heading = ('', '')                             # the two top lines of the standard layout panel (set by update_core)
@@ -281,6 +290,8 @@ class MainWindow(QMainWindow):
         self.marks_scout.failed.connect(self.say)
         self.mcp_scout = McpScout(self)                          # Z 2.20.25.20: the look at the bridge port is made on one background thread (0.5 s on every focus before)
         self.mcp_scout.ready.connect(self.mcp_looked)
+        self.upkeep = StatusUpkeep(self)                         # Z 2.20.25.74 (Luis): the ONE status-upkeep thread (it waits for requests; see ui_ux/upkeep.py); the focus asks it, it never makes the window wait
+        self.upkeep.answered.connect(self.upkeep_answered)
         self.scout = FolderScout()                               # the one background reader of folder lists (starts when the first folder is opened)
         self.waiting = set()                                     # what the start-up still waits for: the splash stays until it is empty
         self.trash_window = None                                 # the recycle bin window (made when first opened, non-modal)
@@ -305,6 +316,8 @@ class MainWindow(QMainWindow):
         self.handoff_bubble = None                                # Z 2.19.90: the bubble over the waiting handoff file in the workbench (made when first shown)
         self.handoff_wanted = None                                # the handoff file the workbench should select as soon as its folder is loaded
         self.parked_helpers = []                                  # helper chats whose tab was removed: blank pages kept until the main chat ends (a web page is never ended while the others live)
+        self.helper_records_waiting = []                          # Z 2.20.25.74 (Luis, STARTUP): the saved helpers whose views are not made yet (they are made one at a time after Main's page has loaded)
+        self.helper_build_wanted.connect(self.build_next_helper, Qt.QueuedConnection)
         self.helper_panels = {}                                   # Z 2.19.92: helper id -> its panel (a helper chat is a tab of its own; none opens by itself)
         self.chatbot_panel = None                                 # Z 2.19.55: the chat page, in the Chatbot tab (made by the Chatbot button; one per project window)
         self.committer = None                                     # the CommitRunner, made on the first Commit
@@ -333,6 +346,7 @@ class MainWindow(QMainWindow):
         self.bottom_tabs.setCurrentWidget(self.console_page)      # opens on the Console (debug or regular), not the Log
         self.zygote_log_row = ToolRow().charcoal()                          # Z 2.19.90: the same buttons as the Project log: Send log, Copy log, Refresh, Open logs, Delete logs
         self.zygote_log_buttons = LogButtons(self.zygote_log_row, self.zygote_log)
+        LogContext(self.log, self.zygote_log)                           # Z 2.20.25.48: right-click > Clear log
         self.zygote_log_row.add_stretch()
         self.log_copy_button, self.log_clear_button = self.zygote_log_buttons.copy_button, self.zygote_log_buttons.delete_button
         self.stop_button = QPushButton('End program')             # Z 2.19.81: words instead of the red stop sign
@@ -503,6 +517,8 @@ class MainWindow(QMainWindow):
         settings_menu.aboutToShow.connect(self.name_ide_action)       # Z 2.20.8 (Luis): the entry carries the name of what is open, as the panel's title does
         self.zygote_configuration_action = self.add_action(settings_menu, '&Zygote IDE settings…', self.zygote_configuration, tip="The standard layout of a Zygote project: the required, optional and in-use components and the standard folders. Tick what the project should have.")
         settings_menu.addSeparator()                             # Z 2.20.7 (Luis): a line under Zygote IDE
+        self.scan_action = self.add_action(settings_menu, 'Scan and repair &paths', self.scan_and_repair, tip='Checks the three Zygote variables, dead environments, absolute paths in launchers and in the commands of this project, repairs what can be repaired and ends in a report.')       # Z 2.20.25.46 (Luis)
+        settings_menu.addSeparator()
         self.clear_cache_action = self.add_action(settings_menu, 'Clear chatbot cache on exit', self.clear_cache_choice, checkable=True, tip='Ticked: the chatbot cache (never the sign-in) is cleared every time Zygote closes, with no question. Unticked: Zygote asks at close.')       # Z 2.20.20 (Luis): right above Chatbot settings
         self.clear_cache_action.setChecked(bool(core.load_settings().get(core.CLEAR_CACHE_KEY)))
         self.chatbot_settings_action = self.add_action(settings_menu, '&Chatbot settings…', self.chatbot_settings, tip='The primary chatbot (its chat link, microphone, local LLM) and the chatbot helpers.')
@@ -537,19 +553,23 @@ class MainWindow(QMainWindow):
         self.revert_action.triggered.connect(lambda: self.guarded(self.revert_project))
         git_menu = self.menuBar().addMenu('&Git')                  # Z 2.19.19: between Project and Debug
         git_menu.setToolTipsVisible(True)                           # a greyed item says why
+        self.git_status_action = self.add_action(git_menu, 'Git s&tatus', self.git_status, tip='The branch, the remote and the files that differ from the last commit. Read only.')       # Z 2.20.25.46 (Luis): at the top, above Commit, set apart from the three actions
+        git_menu.addSeparator()
         self.commit_action = self.add_action(git_menu, '&Commit', self.commit)
         self.push_action = self.add_action(git_menu, '&Push', self.git_push)                       # Z 2.19.45: command line git, whatever program Commit uses
         self.pull_action = self.add_action(git_menu, 'P&ull', self.git_pull)                       # Z 2.19.126.80: command line git, like Push
-        self.resolve_action = self.add_action(git_menu, 'R&esolve conflicts…', self.git_resolve)     # Z 2.19.126.91 (Luis): opens TortoiseGit's Resolve window (resolve using HEAD / theirs, all files at once)
-        git_menu.addSeparator()
-        self.create_repo_action = self.add_action(git_menu, 'Create &repo', self.create_repo)       # greyed when the project has a .git folder
-        self.install_git_action = self.add_action(git_menu, 'Install temp/git.zip?', self.install_git_zip)       # Z 2.20.25.29 (Luis): grey unless a git.zip waits in temp; pressing it asks, installs, then asks Delete or Keep
         git_menu.addSeparator()
         self.branch_action = self.add_action(git_menu, 'New &branch…', self.new_branch)
         self.switch_action = self.add_action(git_menu, '&Switch branch…', self.switch_branch)       # Z 2.20.25.10 (Luis): TortoiseGit's Create Branch does not switch
-        self.git_undo_action = self.add_action(git_menu, 'Undo &last Git step…', self.undo_git_step)
+        self.resolve_action = self.add_action(git_menu, 'R&esolve conflicts…', self.git_resolve)     # Z 2.19.126.91 (Luis): opens TortoiseGit's Resolve window; Z 2.20.25.46 (Luis): with the branch items, not under Pull
         git_menu.addSeparator()
+        self.git_undo_action = self.add_action(git_menu, 'Undo &last local commit…', self.undo_git_step)       # Z 2.20.25.43 (Luis): only a commit that is not pushed
+        git_menu.addSeparator()
+        self.create_repo_action = self.add_action(git_menu, 'Create &repo', self.git_settings)       # greyed when the project has a .git folder; Z 2.20.25.42 (Luis): it opens the Git settings box, whose Create buttons make the repository
+        self.install_git_action = self.add_action(git_menu, 'Install temp/git.zip?', self.install_git_zip)       # Z 2.20.25.29 (Luis): grey unless a git.zip waits in temp; pressing it asks, installs, then asks Delete or Keep
         self.git_settings_action = self.add_action(git_menu, 'Git &settings…', self.git_settings)
+        self.command_line_here_action = self.add_action(git_menu, 'Open command &line here', self.open_command_line_here)       # Z 2.20.25.43 (Luis): the way out to git itself
+        self.open_remote_action = self.add_action(git_menu, 'Open &remote URL', self.open_remote_url)       # Z 2.20.25.42 (Luis): grey until the box holds a web address
         self.debug_menu = self.menuBar().addMenu('&Debug')
         self.debug_menu.setToolTipsVisible(True)           # always there (grayed out when it does not apply); "Debug mode" below is the one switch
         control = self.debugger
@@ -591,6 +611,7 @@ class MainWindow(QMainWindow):
         self.auto_install_action = self.add_action(self.zygote_menu, core.chatbot_texts()['auto_install_label'], self.toggle_auto_install)      # Z 2.19.125: Auto install left the chat bar: it is Zygote's own (the core), so it lives in Zygote's own menu
         self.auto_install_action.setCheckable(True)
         self.auto_install_action.setToolTip('On: a new Zygote ZIP from your chatbot is installed as soon as it is downloaded. Off: it waits for Pull ZIP.')
+        self.wiring_action = self.add_action(self.zygote_menu, 'Zygote &wiring…', self.show_wiring, tip='How this Zygote is wired, read live: its folder, its environment and the variables ZYGOTE_LOCATION, ZYGOTE_PYTHON and ZYGOTE_PYTHONW. Read only.')       # Z 2.20.25.46 (Luis): moved here from Configuration (it is about Zygote, not about the project)
         self.always_workbench_action = self.add_action(self.zygote_menu, 'Always open workbench', self.toggle_always_workbench)      # Z 2.20.6 (Luis): the tick of the start panel; unticked, the start question comes back
         self.always_workbench_action.setCheckable(True)
         self.always_workbench_action.setToolTip('On: a start with no project opens Zygote in the workbench without asking. Off: the start panel asks.')
@@ -826,12 +847,20 @@ class MainWindow(QMainWindow):
         gap_column.addStretch(1)
         self.toolbar_cells[self.debug_gap] = bar.addWidget(gap_cell)
         self.commit_button = self.add_button(bar, 'Commit', 'Commit the open project with the program chosen in Settings > Git settings… (TortoiseGit: app_tree\\bat\\COMMIT.bat)', self.commit)
-        self.deploy_button = self.add_button(bar, 'Deploy', 'Make a package of the open project that runs on another computer: a folder with start files (Windows, Linux, Mac), or one exe', self.deploy)
+        self.commit_hint = LitHint(self.commit_button, above=True)                # Z 2.20.25.42 (Luis): the bubble of a repository that has no commit yet (state only: the first commit ends it)
+        self.deploy_button = self.add_button(bar, 'Deploy', '', self.deploy)
+        self.deploy_hint = LitHint(self.deploy_button, core.ui_texts()['deploy_bubble'], above=True)       # Z 2.20.25.46 (Luis): the words are a bubble above the button now, not a tooltip
         self.mcp_gap = QLabel('')                                    # Z 2.19.126.61: the same gap as before, then the MCP button (it took the mic button's place)
         self.mcp_gap.setFixedWidth(self.debug_gap.sizeHint().width())
         self.toolbar_cells[self.mcp_gap] = bar.addWidget(self.mcp_gap)
         self.mcp_button = self.add_button(bar, '', MCP_TIP, self.mcp_clicked, widget=McpButton())          # two states: out = nothing can call Zygote; in (green) = the bridge answers on this computer only
-        self.mcp_hint = LitHint(self.mcp_button)                     # Z 2.19.126.69: the yellow callout over the green MCP button (who started the bridge); empty = out, nothing shows
+        self.mcp_button.setContextMenuPolicy(Qt.CustomContextMenu)                 # Z 2.20.25.64: right-click > Start MCP Portal
+        self.mcp_button.customContextMenuRequested.connect(lambda position: self.guarded(lambda: self.mcp_button_menu(position)))
+        self.mcp_hint = LitHint(self.mcp_button, above=True)                     # Z 2.19.126.69: the yellow callout over the green MCP button (who started the bridge); empty = out, nothing shows
+        self.mcp_hint.set_info(core.ui_texts()['mcp_off_bubble'])         # Z 2.20.25.46 (Luis): out = a bubble above the button says what it does; in = no bubble, the tooltip says what a press does
+        self.json_menu = JsonMenu(self)                              # Z 2.20.25.70 (Luis): the one right-click class of every JSON file
+        self.link_dialog = None                                      # the Link project dialog (not modal), made when it is asked for
+        self.mcp_portal_asked = False                                # Z 2.20.25.70: this window started the MCP Portal and has not yet seen it answer (the next press looks instead of starting another)
         self.mcp_seen = False                                        # Z 2.19.126.68: another Zygote's bridge answers on this computer's port (checked when this window is entered)
         self.mcp = None                                              # the bridge and its server exist only while the MCP button is in: {'bridge', 'server'}
         self.mcp_attached = None                                     # Z 2.19.126.72: this window's attachment to another window's bridge (route by name); it lives while that bridge answers
@@ -879,14 +908,19 @@ class MainWindow(QMainWindow):
 
     WARNING_WORDS = re.compile(r'\b(warning|warnings|not changed|kept|skipped|cancelled|canceled|stale)\b', re.IGNORECASE)
 
+    @staticmethod
+    def log_html(line):
+        """Z 2.20.25.90 (Luis, cosmetic): HTML collapses the two spaces after the time to one; the first two spaces of a line are kept as they are (the file and the plain lines always had both)."""
+        return html.escape(line).replace('  ', '&nbsp;&nbsp;', 1)
+
     def say(self, text):
         """One line in the Log. A line that tells of an error is red, one that warns is yellow (one color each in the theme), the rest keeps the ordinary text color."""
         self.last_logged = text
         line = f'{datetime.datetime.now():%H:%M:%S}  {text}'
         if self.ERROR_WORDS.search(text):
-            self.log.appendHtml(f'<span style="color:{Theme.colors()["error"]};">{html.escape(line)}</span>')
+            self.log.appendHtml(f'<span style="color:{Theme.colors()["error"]};">{self.log_html(line)}</span>')
         elif self.WARNING_WORDS.search(text):
-            self.log.appendHtml(f'<span style="color:{Theme.colors()["warning"]};">{html.escape(line)}</span>')
+            self.log.appendHtml(f'<span style="color:{Theme.colors()["warning"]};">{self.log_html(line)}</span>')
         else:
             self.log.appendPlainText(line)
         self.keep_line(line)
@@ -899,13 +933,13 @@ class MainWindow(QMainWindow):
 
     def say_protected(self, text, names):
         """A log line whose list of protected folders is drawn in the same blue as those folders in the views."""
-        self.log.appendHtml(f'{datetime.datetime.now():%H:%M:%S}  {html.escape(text)} '
+        self.log.appendHtml(f'{datetime.datetime.now():%H:%M:%S}&nbsp;&nbsp;{html.escape(text)} '
                             f'<span style="color:{Theme.SACRED_TEXT};">{html.escape(", ".join(names))}</span>')
         self.keep_line(f'{datetime.datetime.now():%H:%M:%S}  {text} {", ".join(names)}')
 
     def say_rebuild(self, text):
         """A log line of the Rebuild output: teal, so it stands apart from the other messages in the Zygote log tab."""
-        self.log.appendHtml(f'<span style="color:{Theme.colors()["rebuild"]};">{datetime.datetime.now():%H:%M:%S}  {html.escape(text)}</span>')
+        self.log.appendHtml(f'<span style="color:{Theme.colors()["rebuild"]};">{datetime.datetime.now():%H:%M:%S}&nbsp;&nbsp;{html.escape(text)}</span>')
         self.keep_line(f'{datetime.datetime.now():%H:%M:%S}  {text}')
 
     def window_in_use(self):
@@ -976,10 +1010,10 @@ class MainWindow(QMainWindow):
         try:
             icon = QIcon(str(core.program_icon_file(self.project)))
         except core.ZygoteError:
-            self.icon_label.setPixmap(zygote.pixmap(self.HEADER_ICON, self.HEADER_ICON))
+            self.icon_label.setPixmap(full_size(zygote.pixmap(self.HEADER_ICON, self.HEADER_ICON), self.HEADER_ICON))
             self.setWindowIcon(zygote)
             raise
-        self.icon_label.setPixmap(icon.pixmap(self.HEADER_ICON, self.HEADER_ICON))
+        self.icon_label.setPixmap(full_size(icon.pixmap(self.HEADER_ICON, self.HEADER_ICON), self.HEADER_ICON))
         try:
             ringed = core.ringed_icon_image(self.project)             # Z 2.19.95: the title bar and the taskbar show the ringed project icon, not the plain product icon
         except core.ZygoteError as error:
@@ -1029,7 +1063,11 @@ class MainWindow(QMainWindow):
         running = core.RUNNING_VERSION
         behind = self.project != core.ZYGOTE_ROOT and have != running
         texts = core.ui_texts()
-        if behind:                                               # Z 2.19.120: the window runs the installed Zygote, the copy is only a record: both are said, and the next restart refreshes the copy
+        staged = core.staged_version()
+        if staged:                                               # Z 2.20.25.54 (Luis): a pulled core waits: the line says which, and the running program has not changed
+            self.core_label.setText(texts['core_staged_label'].format(running=running, staged=staged))
+            self.core_label.setToolTip(texts['core_staged_tip'])
+        elif behind:                                               # Z 2.19.120: the window runs the installed Zygote, the copy is only a record: both are said, and the next restart refreshes the copy
             self.core_label.setText(texts['core_copy_label'].format(running=running, copy=have or 'none'))
             self.core_label.setToolTip(texts['core_copy_tip'].format(running=running, copy=have or 'none'))
         else:
@@ -1230,6 +1268,30 @@ class MainWindow(QMainWindow):
             return
         self.chatbot_panel.attach_text(name, text)
 
+    def chat_command(self, who, words, param):
+        """Z 2.20.25.100 (Luis): a chat said ZYGOTE <words> [parameter] (the panel checked the words against the project's COMMANDS.csv). SHOW_* only BROWSES the workbench (a folder outside it is refused in the Log);
+        RUN, COMMIT, DEPLOY and MCP COUNT AS THE USER'S PRESS of that button (Luis's ruling, a flagged doctrine exception): the button itself is clicked, so the same code runs, the same windows open and nothing
+        takes a second path. A listed word that has no procedure here is said loudly; every outcome is a line of the Log."""
+        buttons = {'RUN': self.run_button, 'COMMIT': self.commit_button, 'DEPLOY': self.deploy_button, 'MCP': self.mcp_button}
+        label = f'ZYGOTE {words}' + (f' {param}' if param else '')
+        try:
+            project = self.need_project()
+            if words in zcommands.SHOW_FIXED or words == zcommands.SHOW_ANY:
+                folder = zcommands.show_target(project, words, param)
+                self.show_folder_in_workbench(folder)
+                self.say(f'{label} (from {who}): showing {folder} in the workbench.')
+            elif words in buttons:
+                button = buttons[words]
+                if not button.isEnabled():
+                    self.say(f'{label} (from {who}): the {button.text() or words} button is not available now, so nothing was pressed.')
+                    return
+                self.say(f'{label} (from {who}): pressing the {button.text() or words} button for you.')
+                button.click()
+            else:
+                self.say(f'{label} (from {who}): this command is on the list but Zygote has no procedure for it yet, so nothing was done.')
+        except core.ZygoteError as error:
+            self.say(f'{label} (from {who}): refused. {error}')
+
     def show_folder_in_workbench(self, folder):
         """Open logs / the Handoff button: the folder is shown in the workbench (Zygote's own file view), not in the system's file manager, and selected in the tree."""
         self.browse(folder)
@@ -1421,16 +1483,21 @@ class MainWindow(QMainWindow):
             return
         self.core_notice = self.refresh_core_on_open(folder)
         self.open_problems = []                                   # Z 2.20.25.19 (Luis): every step below is guarded: a file that cannot be read or changed is said, never a stop
+        shortened = self.guarded_step('the version name', core.shorten_version_name, folder)               # Z 2.20.25.90 (Luis, the naming rule): the old long name in VERSION.txt is put to first letter + version BEFORE the header reads it
         renamed = self.guarded_step('the old tools folder', core.rename_old_commands_folder, folder)         # Z 2.19.126.73: an old `tools` folder becomes `commands`, said below
         made = self.guarded_step('the commands folder', core.heal_commands_folder, folder)                  # Z 2.19.126.91: the root commands folder is required (empty by default)
         for line in self.guarded_step('app_tree/user', core.ensure_app_user, folder) or []:                 # Z 2.20.6 (Luis): app_tree/user and its README, the git rule for it
             self.say(line)
+        if self.guarded_step('app_tree/env', core.give_project_env, folder):                                  # Z 2.20.25.66 (Luis): every project, Zygote's own tree included, has an app_tree/env folder (it never travels in a ZIP, so it is made here)
+            self.say('app_tree/env was missing and was made (with its README).')
         dropped = self.guarded_step('the old send records', self.old_records_dropped, folder) or 0
         self.say(core.chatbot_texts()['login_not_copied_line'])                                  # Z 2.20.25.29 (Luis): no login is copied into a project, ever: the chat opens at its sign-in page
         self.attach(folder)
         self.guarded_step('the Open recent list', core.remember_project, folder)                             # Z 2.20.6: the start panel's Open recent list
         self.hold_instance(core.clean_path(folder))
         self.say(f'Opened {self.project}')
+        if shortened:
+            self.say(core.version_shortened_sentence(shortened))
         note = self.guarded_step('the zip folder copy check', core.kept_copy_note, folder)         # Z 2.20.25.38 (Luis): the Log says when the running version has no kept copy
         if note:
             self.say(note)
@@ -1444,12 +1511,19 @@ class MainWindow(QMainWindow):
         if before_questions is not None:
             before_questions()
         self.note_open()
+        self.ask_link_scan()
         self.show_open_problems()
+        if self.core_notice:                                      # Z 2.20.25.45: the core copy was refreshed by this open: the hard update panel comes after the project is open (when files were retired)
+            self.hard_update(folder)
         if core.LAUNCHER_IS_SHORTCUT:
             self.stamp_shortcut()                                 # the launcher and the shortcut are made again each time (quick): nothing to remember to do
         else:
             self.hint_shortcut()
         self.offer_adoption()
+        if self.core_notice:                                      # Z 2.20.25.97 (Luis, voice, Dec 22, IMPERATIVE): a core update ALWAYS runs Setup, in the Console, so the project's launcher is never older than its core
+            self.guarded_step('Setup after the core update', self.setup_after_core_update)
+        else:
+            self.guarded_step('the setup check', self.offer_setup)             # Z 2.20.25.83: a check that cannot be made is said, never a stop
 
     @staticmethod
     def old_records_dropped(folder):
@@ -1458,14 +1532,17 @@ class MainWindow(QMainWindow):
 
     def refresh_core_on_open(self, folder):
         """Z 2.19.120: the project's core copy is refreshed when it opens (and on a restart, which is an open). The words for the splash screen come back, or None when nothing was done."""
+        times = core.StepTimes()                                  # Z 2.20.25.74 (Luis, CORE SLOWNESS): every step of the update is timed into the Log
         try:
-            done = core.refresh_core_at_start(folder)
+            done = run_busy(core.ui_texts()['core_updating_busy'], lambda: core.refresh_core_at_start(folder, times))       # Z 2.20.25.45 (Luis): the Cylon eye stays up while the core copy is made; an eye that never goes away is the bug signal
         except core.ZygoteError as error:                         # Z 2.20.16 (Luis): a copy that cannot be refreshed is said loudly (the Log and a toast) but never stops the project from opening: the program that runs is the installed one
             self.say(f'ERROR: {core.clean_path(folder).name}: the core copy could not be updated. {error}')
             self.core_update_failed = str(error)
             return None
         if done is None:
             return None
+        for line in times.lines('Core update'):
+            self.say(line)
         old, new, count = done
         self.say(f'{core.clean_path(folder).name}: core copy updated from {old} to {new} at start ({count} files); the old copy is kept in the core history.')
         return core.ui_texts()['core_updated_splash'].format(old=old, new=new, project=core.clean_path(folder).name)
@@ -1535,6 +1612,59 @@ class MainWindow(QMainWindow):
         """The standard layout panel of Zygote's own folder: every section and tick as a project sees them, nothing can be changed. Tests replace this."""
         LayoutDialog(items, self, headline=('Zygote: IDE settings (read-only view of standard components)', 'What Zygote passes on'), read_only=True).exec()
 
+    def show_wiring(self):
+        """Zygote menu > Zygote wiring: the live read-only view (non-modal). ONE window: pressed again it reads again in the same window."""
+        rows = core.wiring_report(self.project if self.project else None)
+        window = getattr(self, 'wiring_window', None)
+        if window is not None and isValid(window):
+            window.set_rows(rows)
+        else:
+            self.wiring_window = WiringDialog(rows, self)
+        self.wiring_window.show()
+        self.wiring_window.raise_()
+        return self.wiring_window
+
+    def scan_and_repair(self):
+        """Configuration > Scan and repair paths (pressed by the person: that is the authority to repair): the report is said in the Log line by line and shown in one window."""
+        project = self.need_project()
+        lines = core.scan_report(project)
+        for line in lines:
+            self.say(line)
+        window = getattr(self, 'report_window', None)
+        if window is not None and isValid(window):
+            window.close()
+        self.report_window = ReportDialog(f'Zygote \u2014 paths of {core.clean_path(project).name}', lines, self, rescan=functools.partial(core.scan_report, project))
+        self.report_window.show()
+        return self.report_window
+
+    def ask_hard_update(self, project, files):
+        """The hard update panel. (delete, repair) as ticked, or None for Later. Tests replace this."""
+        dialog = HardUpdateDialog(project.name, files, self)
+        return (dialog.delete, dialog.repair) if dialog.exec() == QDialog.Accepted else None
+
+    def hard_update(self, project):
+        """Z 2.20.25.45 (Luis): after a core update, when the project still carries files this Zygote retired (app_tree/setup next to OS_setup): one panel, two ticks (delete them, run the path repair), Go does what is ticked and says it
+        in the Log. Later changes nothing. Returns True when the panel was shown and Go pressed."""
+        files = core.deprecated_files(project)
+        if not files:
+            return False
+        choice = self.ask_hard_update(core.clean_path(project), files)
+        if choice is None:
+            self.say(f'Hard update of {core.clean_path(project).name}: left for later ({len(files)} retired file(s) stay).')
+            return False
+        delete, repair = choice
+        if delete:
+            for line in core.remove_deprecated(project):
+                self.say(line)
+        if repair:
+            try:
+                for line in core.run_os_repair(project):
+                    self.say(line)
+            except (OSError, RuntimeError, core.ZygoteError) as error:
+                self.say(f'ERROR: the path repair stopped: {error}')
+                self.show_error(f'The path repair stopped: {error}')
+        return True
+
     def offer_layout(self):
         """Part of EVERY core update (also when the project is already current): the standard layout panel. It tells the update is running and reviews what the project has;
         Continue adds the ticked and removes the unticked empty ones (the required ones that are missing are always added), Cancel changes nothing. Returns the number of changes."""
@@ -1595,10 +1725,20 @@ class MainWindow(QMainWindow):
         return True
 
     def update_core(self):
+        """Z 2.20.25.96 (Luis, voice, Dec 22): the button press and the end of the update each say the time in the Log (a freeze of 5 s to 5 minutes sits between them; the steps inside took about a second). Two clock reads, no timer, no thread."""
+        began = time.perf_counter()
+        self.say('Core update: button pressed.')
+        try:
+            return self.update_core_work()
+        finally:
+            self.say(f'Core update: finished, {time.perf_counter() - began:.1f} s after the press.')
+
+    def update_core_work(self):
         """Project > Update project's core: an "Updating" toast at once, then a program running in the Console is dealt with before anything is copied. When the project's
         copy, the disk and the running Zygote are all the same version nothing is asked and the toast repeats the last real update. Otherwise one question; Yes copies
         into .zygote\\core and, when the disk has another version than the one running, starts the new Zygote with --updated (it says "Update complete")."""
         self.need_project()
+        self.core_setup_done = None                                   # a new press is a new update
         old, new = core.core_version(self.project), core.installed_version()
         if self.project == core.ZYGOTE_ROOT:                      # the core itself: nothing to copy, but the launcher and the tidying are still its update
             self.say('This is the installed Zygote itself: nothing is copied. Its launcher is made again and what an earlier Zygote left is tidied.')
@@ -1622,6 +1762,10 @@ class MainWindow(QMainWindow):
                 self.show_toast(self.core_toast(self.with_layout('Update complete', laid), old))
             else:
                 self.show_toast(self.core_toast('Shortcuts updated' if fixed else f'Already updated. {last}' if last else 'Already updated', old))
+            written = core.give_setup(self.project)                         # Z 2.20.25.45 (Luis): a press of Update also puts the OS_setup baseline back, even when the core copy is current
+            if written:
+                self.say(f'{self.project.name}: {written} OS_setup baseline file(s) written again.')
+            self.hard_update(self.project)                                  # and checks for retired files
             if core.restart_pending() and self.layout_continued:           # Continue was pressed: the new Zygote starts, the last step
                 self.say(f'Restarting Zygote to run {core.tool_version()}.')
                 self.restart(updated=True)
@@ -1633,33 +1777,54 @@ class MainWindow(QMainWindow):
             return False
         self.show_toast('Updating \u2026', hold=True)
         external = core.external_console(self.project)
-        count = core.update_core(self.project)
+        project = self.project
+        times = core.StepTimes()                                    # Z 2.20.25.74 (Luis, CORE SLOWNESS): every step of the update is timed into the Log
+        count = run_busy(core.ui_texts()['core_updating_busy'], lambda: core.update_core(project, times))      # Z 2.20.25.45: the eye shows the copy is going
+        for line in times.lines('Core update'):
+            self.say(line)
         if core.core_version(self.project) != new:                  # no success word unless the version, read again, is the new one
             raise core.ZygoteError(f'The update did not take: the core reads {core.core_version(self.project) or "none"}, not {new}.')
         after = core.external_console(self.project)
         self.say(f'Console setting "Show external console output": {"on" if external else "off"} before the update, {"on" if after else "off"} after.')
         self.say(f'{self.project.name}: Zygote {new} copied into .zygote\\core ({count} files; it was {old or "not there"}).')
-        renamed = core.rename_launcher(self.project)             # the launcher carries the project's name (VFlow_Zide.lnk); only a rename
+        words = core.ui_texts()['core_updating_busy']
+        late = core.StepTimes()                                    # Z 2.20.25.76 (Luis: the window stayed white for minutes): the steps AFTER the copy run on the window's thread; each is timed into the Log and the eye covers them
+        with cover(words):
+            renamed = core.rename_launcher(self.project)             # the launcher carries the project's name (VFlow_Zide.lnk); only a rename
+            late.step('rename launcher')
         if renamed:
             self.say(renamed)
         self.layout_heading = (f'Updating {self.project.name} from {old or "no Zygote"} to {new}', 'Standard features of a Zygote project')
         replaced, laid = 0, 0
         try:                                                        # every step before the restart may fail loudly, but the restart is the last step and still comes (the core is replaced)
-            replaced = self.refresh_core_icons()
-            self.refresh_structure()
-            laid = self.offer_layout()
+            replaced = self.refresh_core_icons()                    # may ask which icons to replace: no eye over a question
+            late.step('icons (it may wait for the person)')
+            self.refresh_structure()                                # asks questions (old layout, old files): no eye over them; its own sub-steps are timed in the Log
+            late.step('structure (it may wait for the person)')
+            laid = self.offer_layout()                              # asks questions: no eye over it
+            late.step('layout (it waits for the person)')
         except Exception as error:                                  # the message is the whole point
             self.say(f'ERROR: {error}')
             self.show_error(str(error))
-        core.remember_update(self.project, self.with_layout(f'Zygote {new} copied', laid) + (f', {replaced} icon{"s" if replaced != 1 else ""} replaced' if replaced else ''))
-        self.refresh()
-        self.update_history_window()
-        self.refresh_core_light()
+        self.hard_update(self.project)                              # Z 2.20.25.45 (Luis): retired files (app_tree/setup) go on one panel, with the path repair
+        late.step('retired files (hard_update)')
+        with cover(words):
+            core.remember_update(self.project, self.with_layout(f'Zygote {new} copied', laid) + (f', {replaced} icon{"s" if replaced != 1 else ""} replaced' if replaced else ''))
+            late.step('update record')
+            self.refresh()
+            late.step('refresh')
+            self.update_history_window()
+            late.step('history window')
+            self.refresh_core_light()
+            late.step('core light')
+        for line in late.lines('Core update (after the copy)'):
+            self.say(line)
         if core.restart_pending():                                 # the Yes (and Continue) also covered this (the question said so): one restart
             self.say(f'Restarting Zygote to run {new} ({"in a visible console that stays open" if after else "minimized, closing itself"}).')
             self.restart(updated=True)
         else:
             self.show_toast(self.core_toast(self.with_layout('Update complete', laid), new))
+            self.guarded_step('Setup after the core update', self.setup_after_core_update)
         return True
 
     def ask_cleanup(self, items):
@@ -1696,11 +1861,11 @@ class MainWindow(QMainWindow):
         """The rest of an update of the core, with no menu to pick from: the older layout moves into the app tree (asked once), the launcher and the shortcut
         are made again (the project's icon in the rings), what an earlier Zygote left is tidied (the system's own silently; anything the person could use is
         asked about once, all ticked)."""
-        self.restructure()
-        asked = self.clean_old_setup()
+        self.timed_step('older layout', self.restructure)
+        asked = self.timed_step('old setup folder', self.clean_old_setup)
         if core.LAUNCHER_IS_SHORTCUT:
-            self.stamp_shortcut()
-        found = cleanup.find(self.project)
+            self.timed_step('shortcut', self.stamp_shortcut)
+        found = self.timed_step('look for old files', functools.partial(cleanup.find, self.project))
         for line in cleanup.remove_system([one for one in found if one.owner == 'system']):
             self.say(line)
         for line in cleanup.skipped(self.project):
@@ -1710,6 +1875,16 @@ class MainWindow(QMainWindow):
             for line in cleanup.remove_user(self.project, self.ask_cleanup(mine)):
                 self.say(line)
         return bool(asked or found)
+
+    def timed_step(self, name, step):
+        """Z 2.20.25.76 (Luis: a core update left the window white for minutes): a step of the update that took over 0.1 s is named in the Log, so the slow one is known (the clock is only read before and after).
+        A step that asks the person a question counts the waiting too; the Log line says so."""
+        started = time.perf_counter()
+        result = step()
+        took = time.perf_counter() - started
+        if took > 0.1:
+            self.say(f'Core update: {name} took {took:.2f} s (a question to the person counts in it).')
+        return result
 
     def ask_old_setup(self, lines):
         """The old setup folder (Z 2.20.25.11): one question that says what is there and what will be done. True for yes. Tests replace this."""
@@ -1844,7 +2019,7 @@ class MainWindow(QMainWindow):
             return True
         dialog = StartDialog(core.recent_entries(), workbench, self, core.always_open_workbench(), core.stem_entries())
         dialog.picked.connect(self.launcher_pick)
-        dialog.dropped.connect(self.launcher_drop)                        # Z 2.20.21 (Luis): the icon of the launcher takes drops
+        dialog.dropped.connect(functools.partial(self.launcher_dropped, dialog))      # Z 2.20.21 (Luis): the icon of the launcher takes drops; Z 2.20.25.49: a drop that opened or made a project counts as a pick
         dialog.always.toggled.connect(core.set_always_open_workbench)      # the tick is the same switch as the item in the Zygote menu, saved at once
         dialog.exec()
         return dialog.picks > 0
@@ -1852,27 +2027,31 @@ class MainWindow(QMainWindow):
     def launcher_pick(self, choice, path):
         """ONE pick of the launcher: the workbench, a recent project, or a new project. Each opens in a window of its own (one process per pick); a project that is open already comes forward."""
         if choice == StartDialog.CREATE:
-            self.make_from_panel(True)
-            return
+            return self.make_from_panel(True) is not None
         if choice == StartDialog.STEM:                                         # Z 2.20.14: the same panel, filled with the stem cell (as a drop on the icon fills it)
-            self.make_from_panel(True, [path])
-            return
+            return self.make_from_panel(True, [path]) is not None
         folder = core.ZYGOTE_ROOT if choice == StartDialog.WORKBENCH else core.clean_path(path)
         if self.instance is not None and self.instance.key == folder:
             self.say(f'{folder.name} is this window.')
             self.bring_forward()
-            return
+            return True
         if not self.open_in_own_window(folder):
             self.say(f'{folder.name} is open already: its window was brought to the front.')
+        return True
 
     def launcher_drop(self, paths):
         """Z 2.20.21 (Luis): a drop on the launcher's icon. A folder that is a Zygote project opens like a pick of Open recent; anything else is what the desktop icon does with it: the new-project panel,
-        filled with the drop, so the person can back out."""
+        filled with the drop, so the person can back out. Returns True when a project was opened or made (False: the panel was cancelled)."""
         project = core.dropped_zygote_project(paths)
         if project is not None:
-            self.launcher_pick(StartDialog.RECENT, str(project))
-        else:
-            self.make_from_panel(True, list(paths))
+            return self.launcher_pick(StartDialog.RECENT, str(project))
+        return self.make_from_panel(True, list(paths)) is not None
+
+    def launcher_dropped(self, dialog, paths):
+        """Z 2.20.25.49 (Luis, root cause of the blank second new project): a drop that made or opened a project IS a pick. Only the buttons counted before, so closing the launcher after a drop looked like "closed with no pick"
+        and Zygote opened a blank scratch session beside the project that was made."""
+        if self.launcher_drop(paths):
+            dialog.picks += 1
 
     def open_recent(self):
         """Project > Open recent…: the same launcher, without the workbench choice and its tick."""
@@ -1951,9 +2130,10 @@ class MainWindow(QMainWindow):
         self.say(f'Project "{name}" opened: {folder}' + ('' if core.has_git(folder) else '  (no .git here)'))
         self.stamp_shortcut()
         self.note_open()
+        self.ask_link_scan()
         self.offer_adoption()
 
-    def project_settings(self):
+    def project_settings(self, note=''):
         """Settings > Project settings…: opens the panel. It is not modal (a file can be dragged into it from the icon view).
         An older panel is closed and dropped first: a panel is never reused after it closed (a reused closed panel was the 'already deleted' error)."""
         project = self.need_project()
@@ -1964,7 +2144,7 @@ class MainWindow(QMainWindow):
             old.deleteLater()
         panel = ProjectSettingsDialog(project, core.project_name(project), core.run_all(project), core.run_mode(project), self,
                                        icon=core.load_state(project).get('icon', ''), light=Theme.mode == 'light',
-                                       file_icon=core.load_state(project).get('file_icon', ''))
+                                       file_icon=core.load_state(project).get('file_icon', ''), environment_note=note, extensions=core.file_extensions(project))
         panel.mode_changed.connect(lambda mode: self.guarded(functools.partial(self.set_debug_mode, mode == 'debug')))
         panel.look_requested.connect(lambda: self.guarded(self.preferences))
         panel.language_editor_requested.connect(lambda language, block: self.guarded(functools.partial(self.language_editor, language, block)))
@@ -2226,6 +2406,10 @@ class MainWindow(QMainWindow):
         core.set_program_icon(project, answer['icon'])
         core.set_file_icon(project, answer['file_icon'])
         core.set_project_description(project, answer['description'], answer['description_auto'])      # Z 2.20.25
+        if 'environment' in answer:
+            env_vars.set_environment(project, answer['environment'], answer.get('environment_removed', []), answer.get('environment_protected'))           # Z 2.20.25.75: the folders of the Environment group (this computer's)
+        core.set_file_extensions(project, answer['extensions'])                  # Z 2.20.25.86 (Luis)
+        self.write_launcher(project)                                          # Z 2.20.25.83 (Luis): every Save writes the OS launcher again from the settings just saved (said in the Log; a launcher that cannot be written never stops the save). Z 2.20.25.86: AFTER the Environment group is saved, so the launcher carries the variables just saved (85 wrote it before them)
         QPixmapCache.clear()                                      # a replaced icon file must be read again
         self.show_program_icon()
         core.set_run_mode(project, answer['mode'])
@@ -2335,6 +2519,85 @@ class MainWindow(QMainWindow):
             raise core.ZygoteError('Dropping files on the icon needs an entry point: set it in Settings > Project settings…')
         self.run_as_product(core.arguments_for(project, paths))
 
+    def createPopupMenu(self):
+        """Z 2.20.25.81 (Luis): the right-click menu of the header (the Run test icon, the toolbar): the toolbar tick (Main), a separator, then 'Run <project name>': the entry point with NO arguments (a project that
+        wants none just opens: a window, a command line, or nothing). The name is read from the project, never typed in code."""
+        menu = super().createPopupMenu()
+        if menu is not None and self.project is not None:
+            menu.addSeparator()
+            action = menu.addAction(f'Run {core.project_name(self.project)}')
+            action.setToolTip('Runs the project with no arguments, the way its entry point starts.')
+            action.triggered.connect(lambda: self.guarded(functools.partial(self.run_as_product, '')))
+            path_action = menu.addAction('Add to path')                   # Z 2.20.25.82 (Luis): under Run; the command prompt buttons then find the project's name in the very next window
+            path_action.setToolTip('Puts the project folder on your user PATH (Windows). Asks first.')
+            path_action.triggered.connect(lambda: self.guarded(self.add_project_to_path))
+            variables = menu.addMenu('Add environment variable')          # Z 2.20.25.88 (Luis): under Add to path; the list is read from the project each time the menu opens (no cache)
+            variables.setToolTip('Writes one variable of this project into your user environment (Windows): every program of yours then sees it. Asks first.')
+            for name, value in self.variable_choices():
+                one = variables.addAction(name)
+                one.setEnabled(bool(value))
+                one.setToolTip('' if value else 'No value on this computer yet: set it in Project settings first.')
+                one.triggered.connect(lambda _checked=False, chosen=name: self.guarded(functools.partial(self.add_variable_to_environment, chosen)))
+        return menu
+
+    def variable_choices(self):
+        """Z 2.20.25.88: [(name, value on this computer)] for the menu: the project's home variable, then every variable of the Environment group. Read now, never kept."""
+        project = self.project
+        home = env_vars.home_variable(project)
+        return [(home, str(core.clean_path(project)))] + env_vars.rows(project)
+
+    def ask_set_variable(self, name, value, secret):
+        """True when the person agrees to write this variable into the user environment. One question naming the variable; a protected value is NOT shown. No is the default. Tests replace this."""
+        shown = '(hidden: it is protected)' if secret else value
+        extra = '\n\nA protected value written there can be read by every program of your user, not only by this project.' if secret else ''
+        box = QMessageBox(QMessageBox.Question, 'Zygote \u2014 Add environment variable', f'Write {name} into your user environment?\n\n{name} = {shown}\n\nEvery program you start from now on sees it (new windows only), on every project of this computer; a project that uses the same name is overwritten.{extra}', QMessageBox.Yes | QMessageBox.No, self)
+        box.setDefaultButton(QMessageBox.No)
+        return box.exec() == QMessageBox.Yes
+
+    def add_variable_to_environment(self, name):
+        """The submenu item: ONE question, then the variable goes into the user environment (core.set_user_variable). A press only."""
+        project = self.need_project()
+        value = dict(self.variable_choices()).get(name, '')
+        secret = env_vars.is_protected(project, name)
+        if not self.ask_set_variable(name, value, secret):
+            self.say('Add environment variable: cancelled, nothing was changed.')
+            return
+        core.set_user_variable(name, value)
+        self.say(f'{name} is now set in your user environment' + ('' if secret else f' ({value})') + '. ' + core.pathsetup.REOPEN)
+
+    def ask_add_to_path(self, folder, plan):
+        """True when the person agrees to put this folder on the user PATH and to the cleaning shown. ONE question: the folder, then every entry the cleaning takes out and why (dead folders included: a drive that is
+        not connected looks dead), and where the old value is saved first. Nothing changes before a Yes; No is the default. Tests replace this."""
+        words = f'Put this folder on your user PATH?\n\n{folder}\n\nNew command windows (also the CMD and PowerShell buttons) will find the launcher in it: type the project name there to start the program.'
+        if plan['drop']:
+            lines = '\n'.join(f'  {entry}   ({why})' for entry, why in plan['drop'])
+            words += f"\n\nIt also takes these {len(plan['drop'])} entries out of your user PATH (the system PATH is not touched). Read the list: a drive that is not connected shows as 'folder is not there'.\n\n{lines}\n\nThe old value is saved first in {plan['backup']}."
+        box = QMessageBox(QMessageBox.Question, 'Zygote \u2014 Add to path', words, QMessageBox.Yes | QMessageBox.No, self)
+        box.setDefaultButton(QMessageBox.No)
+        return box.exec() == QMessageBox.Yes
+
+    def add_project_to_path(self):
+        """The menu item Add to path: ONE question, then the project's LAUNCHER folder (app/OS_launcher/<system>) goes on the user PATH: the project's name typed in a prompt starts the program. The same press cleans the
+        user PATH (Z 2.20.25.87: duplicates, entries already in the system PATH, dead folders, old project roots; backup first; the Log says what went and what the registry holds). A press only; nothing runs by itself."""
+        project = self.need_project()
+        folder = os_launcher.path_folder(project)                  # Z 2.20.25.83 (Luis): the launcher folder (app/OS_launcher/<system>), after the checks: the environment is built, the launcher is written; loud, PATH untouched, when not
+        plan = core.plan_add_to_path(folder)
+        if not plan['add'] and not plan['drop'] and ';'.join(plan['keep']) == plan['old']:
+            self.say(f'{folder} is already on your user PATH and nothing needed cleaning: nothing was changed.')
+            return
+        if not self.ask_add_to_path(folder, plan):
+            self.say('Add to path: cancelled, nothing was changed.')
+            return
+        for line in core.apply_add_to_path(plan):
+            self.say(line)
+
+    def write_launcher(self, project):
+        """Z 2.20.25.83: the OS launcher of this system is written from the project's Runtime settings (Setup writes the first one). The words go to the Log either way; a refusal is not an error of the save."""
+        try:
+            self.say(os_launcher.write_launchers(project))
+        except core.ZygoteError as error:
+            self.say(f'The launcher was not written: {error}')
+
     def run_as_product(self, args=None):
         """The icon at the right of the bar: run the project the way its finished program would run, outside Zygote's Console, with the Runtime settings'
         runner (a command line window opens only when that runner is one). "Show external console output" ticked: the console that stays open.
@@ -2348,19 +2611,19 @@ class MainWindow(QMainWindow):
         command = core.entry_command(project, 'runtime', args) if kind == 'entry' else None
         if core.external_console(project):
             words = command or [str(project / (core.run_settings(project, 'runtime')['entry'] if kind == 'entry' else what).replace('\\', '/'))] + (core.split_words(args) if args else [])
-            if core.open_external_console(words, project) is None:
+            if core.open_external_console(words, project, env=env_vars.process_environment(project)) is None:
                 self.say('External console: this system has no terminal Zygote knows (x-terminal-emulator, gnome-terminal, konsole, xterm); nothing was started.')
                 return
             self.say(f'Started as a product, in an external console that stays open ({" ".join(words)})')
         elif kind == 'entry':
-            self.say(f'Started as a product ({core.run_entry_command(project, "runtime", args)})' + (' with the dropped files' if args is not None else ''))
+            self.say(f'Started as a product ({core.run_entry_command(project, "runtime", args)})' + (' with the dropped files' if args else (' with no arguments' if args is not None else '')))
         else:
             core.launch(project, what.replace('/', '\\'), debug=False)
             self.say(f'Started as a product: {what}')
     def start_program(self, command, label, external, shown=None):
         """One program: in a kept-open external console when asked and one exists, else in the Console tab."""
         if external:
-            shown = core.open_external_console(command, self.need_project())
+            shown = core.open_external_console(command, self.need_project(), env=env_vars.process_environment(self.need_project()))
             if shown is not None:
                 self.say(f'Started in an external console ({label})')
                 return
@@ -2376,6 +2639,28 @@ class MainWindow(QMainWindow):
         except core.ZygoteError as error:
             self.say(f'History not written: {error}')
             self.show_error(f'History not written:\n{error}')
+
+    def ask_link_scan(self):
+        """Z 2.20.25.75 (Luis, HANDOFF environment variables; he authorized combining the scan with the status upkeep thread, Dec 21): a project that opens asks the ONE upkeep thread to read its link files. The window
+        does not wait; the answer comes back by the same signal as the core-state reads (links_scanned)."""
+        self.upkeep.ask(self, {'kind': 'links', 'project': str(self.project)})
+
+    def links_scanned(self, answer):
+        """The link scan's answer, on the window's own thread: what it said goes to the Log, new tags join the project's variables, and a variable with no folder on this computer (new from the scan, or arrived by a pull)
+        opens Project settings on the Environment group with a note, ONCE for each name."""
+        if self.project is None or answer['project'] != str(self.project):
+            return
+        for line in answer['lines']:
+            self.say(line)
+        new = env_vars.apply_scan(self.project, answer)
+        if new:
+            self.say(f'Environment: new variables found in link files: {", ".join(new)}.')
+        needing = env_vars.to_note(self.project)
+        if not needing:
+            return
+        env_vars.mark_noted(self.project, needing)
+        self.say(f'Environment: no folder on this computer yet for {", ".join(needing)}. Project settings opens on the Environment group.')
+        self.project_settings(note='New environment variables were found: check them, accept or change, then go.')
 
     def note_open(self):
         try:
@@ -2580,7 +2865,33 @@ class MainWindow(QMainWindow):
             self.guarded(self.show_trash)
             return
         path = self.icon_model.filePath(index)
+        if self.project is not None and Path(path) == core.clean_path(self.project) / 'setup':
+            self.guarded(self.run_setup_rocket)                         # Z 2.20.25.47 (Luis): a double click on the setup rocket runs the setup of this system; any other folder opens inside
+            return
         self.guarded(lambda: self.open_inside(path) if Path(path).is_dir() else core.open_path(path))      # a folder opens inside Zygote; a file opens in the operating system's program (Z 2.20.9, Luis)
+
+    def setup_after_core_update(self):
+        """Z 2.20.25.97 (Luis, voice, Dec 22, IMPERATIVE: "do not give me another pull request without fixing it"): every core update runs the project's Setup by itself, in the Console where it can be seen. The runnable launcher
+        only exists once Setup has written it on this machine, so a core update that did not run it left the OLD launcher in place. ONE process per update, said in the Log; it ends by itself. Zygote's own project has no Setup
+        (its launcher is the installed one). Once per update: a second call for the same update says nothing. EXCEPTION to "a process starts only from a button": Luis's ruling, the core update is the press."""
+        project = self.need_project()
+        if core.clean_path(project) == core.ZYGOTE_ROOT:
+            return False
+        if self.core_setup_done == str(core.clean_path(project)):
+            return False
+        script = os_open.project_setup_script(core.clean_path(project))        # loud: a project with no setup script says so (the core update gives it one)
+        self.core_setup_done = str(core.clean_path(project))
+        self.say(f'Core update: Setup runs now in the Console ({script.name}), so the launcher is written again.')
+        command = ['cmd.exe', '/c', str(script)] if os_open.system_kind() == 'windows' else ['/bin/sh', str(script)]      # Z 2.20.25.98: NO quotes of our own: the Console quotes a word with spaces itself (build 97 added quotes and cmd looked for a file named "\"C:\...\"")
+        return self.run_in_console(command, 'Setup', 'Running Setup after the core update')
+
+    def run_setup_rocket(self):
+        """Z 2.20.25.47 (Luis): the double click on the setup rocket (the root setup folder) starts the setup script of this system through the one open path (one process, started by the double click; Zygote does not wait for it)
+        and says in the Log which script it started. Returns the script."""
+        script = os_open.project_setup_script(core.clean_path(self.project))
+        os_open.open_path(script)
+        self.say(f'Setup started: {script.name} (from the double click on the setup folder).')
+        return script
 
     def open_inside(self, path):
         """A folder opens inside Zygote: the folder view shows it and, when it is in the project, the tree selects it."""
@@ -2758,34 +3069,71 @@ class MainWindow(QMainWindow):
         if Path(path).is_dir():
             self.add_action(menu, 'Open', functools.partial(self.open_inside, path))
             self.add_action(menu, core.file_manager_label(), functools.partial(core.open_path, path))
+            self.link_action(menu, path, self.project is not None and core.can_create_in(self.project, path))
             self.paste_action(menu, path)
             self.edit_actions(menu, path)
             self.hold_action(menu, path)
-            self.zignore_action(menu, path)
+            self.ignore_actions(menu, path)
             self.trash_action(menu, path)
             return menu
         self.add_action(menu, 'Open', functools.partial(core.open_path, path))      # Z 2.20.9 (Luis): Open = double-click = the program the operating system has for the file ("Open in OS" and "View contents" are retired from files)
+        if core.file_extension(path) == '.json':
+            self.json_menu.add_items(menu, path)                # Z 2.20.25.70 (Luis): every JSON file asks its own file for extra items first (the element "right_click_menu")
         if core.file_extension(path) == '.exe':
             self.trash_action(menu, path)                       # a program is opened, nothing else (no View, no Open with)
             self.cancel_handoff_action(menu, path)
             return menu
         if core.is_text_file(path):
             self.add_action(menu, 'Open as text', functools.partial(self.view_contents, path))
+            self.add_action(menu, 'Edit', functools.partial(self.guarded, functools.partial(core.edit_file, path)), tip='Open this file in the text editor chosen in Settings > Tools (Notepad when none).')    # Z 2.20.25.77 (VFlow handoff 9)
         self.edit_actions(menu, path)
         self.hold_action(menu, path)
+        self.ignore_actions(menu, path)
         self.trash_action(menu, path)
         self.cancel_handoff_action(menu, path)
         return menu
+
+    def link_action(self, menu, folder, allowed):
+        """Z 2.20.25.70 (Luis, LINK PROJECT): Link project, anywhere the person may make things (grey elsewhere): the link file is made in that folder."""
+        self.add_action(menu, 'Link project…', functools.partial(self.link_project, folder), tip='Make a link file in this folder that points at another project (nothing is copied).').setEnabled(bool(allowed))
+
+    def link_project(self, folder):
+        self.link_dialog = LinkProjectDialog(self, folder)
+        self.link_dialog.show()
+
+    def ignore_actions(self, menu, path):
+        """Z 2.20.25.77 (VFlow handoff 10): the Git section of the right-click menu: .zignore (a folder: keep out of chatbot pushes) and .gitignore (a file or a folder: keep out of Git), each a toggle that reads add or remove
+        by its state. The four combinations are plain from the two item names."""
+        if self.project is None or core.project_relative(self.project, path) in (None, '') or core.under(core.project_relative(self.project, path), core.DOT) or core.under(core.project_relative(self.project, path), '.git'):
+            return
+        menu.addSeparator()
+        if Path(path).is_dir():
+            self.zignore_action(menu, path)                 # Z 2.20.25.83 (Luis): the two toggles sit together, no separator between them
+        on = core.is_gitignored(self.project, path)
+        self.add_action(menu, 'Track in Git again (.gitignore)' if on else 'Keep out of Git (.gitignore)', functools.partial(self.change_gitignore, path, not on))
+        menu.addSeparator()
+
+    def change_gitignore(self, path, on):
+        try:
+            changed = core.set_gitignore(self.need_project(), path, on)
+        except core.ZygoteError as error:
+            self.say(str(error))
+            return
+        self.say(f'{Path(path).name} is {"kept out of" if on else "tracked by"} Git (.gitignore).' if changed else f'{Path(path).name}: .gitignore had nothing to change.')
+        for model in (self.icon_model, self.tree_model):
+            model.forget_icon(str(path))                        # Z 2.20.25.83 (Luis): the picture and its Git mark are chosen again at once
+            model.reload(str(Path(path).parent))
+        self.marks_scout.ask(self.project)                      # the marks are read again now (one read, no timer)
+        if on:
+            self.say('A file Git already tracks stays tracked until it is removed from the index (git rm --cached).')
 
     def zignore_action(self, menu, folder):
         """Z 2.20.25.13 (Luis): between its own separators, on a folder of the project: 'Keep out of chatbot pushes' puts the .zignore label in it; where it is already there the item says 'Allow in chatbot pushes'."""
         rel = None if self.project is None else core.project_relative(self.project, folder)
         if not rel or core.under(rel, core.DOT) or core.under(rel, '.git'):          # not the project itself, not Zygote's own folder, not Git's
             return
-        menu.addSeparator()
         on = core.is_zignored(folder)
-        self.add_action(menu, 'Allow in chatbot pushes' if on else 'Keep out of chatbot pushes', functools.partial(self.change_zignore, folder, not on))
-        menu.addSeparator()
+        self.add_action(menu, 'Track with chatbot (.zignore)' if on else 'Keep out of chatbot pushes (.zignore)', functools.partial(self.change_zignore, folder, not on))          # Z 2.20.25.83 (Luis): named like the Git item, in both states
 
     def change_zignore(self, folder, on):
         try:
@@ -2912,6 +3260,7 @@ class MainWindow(QMainWindow):
         for kind, label in (('folder', 'Folder'), ('text', 'Text document'), ('bitmap', 'Bitmap image')):
             self.add_action(new_menu, label, functools.partial(self.new_item, folder, kind))
         new_menu.setEnabled(allowed)
+        self.link_action(menu, folder, allowed)
         menu.addSeparator()
         self.add_action(menu, 'Paste', functools.partial(self.paste_into, folder), 'Ctrl+V').setEnabled(pasteable and self.can_paste())
         menu.addSeparator()
@@ -3214,6 +3563,8 @@ class MainWindow(QMainWindow):
     def add_tool_actions(self, entries, folder_word):
         """One menu item for each command file: [(file name, tool or None, problem)]. A broken file is listed greyed with its problem; a command whose token is not good is greyed with the reason."""
         for file_name, tool, problem in entries:
+            if tool is not None and not tool.get('use', True):                    # Z 2.20.25.56 (Luis): a command whose Use tick is off is not in the menu (it is still there)
+                continue
             name = tool['name'] if tool is not None else file_name
             action = QAction(name.replace('&', '&&'), self)
             if tool is None:
@@ -3245,9 +3596,19 @@ class MainWindow(QMainWindow):
         """A press on one command line tool: fill in <file> and <folder>, refuse a delete/move/rename of a protected item, then start ONE process (in the Console tab,
         or in an external console window). The folder it starts in is the project root."""
         project = self.need_project()
+        if not str(tool.get('command', '')).strip():                    # Z 2.20.25.81 (Luis): an empty command is allowed and does nothing: the toast and the Log say so
+            words = f'Command {tool["name"]}: empty command, nothing to run.'
+            self.say(words)
+            self.show_toast(words)
+            return False
         file = self.selected_file() if file is None else file          # MCP may name the file; a press uses the selected one
         self.last_copy_sentence = self.tell_copy(tool)                  # Z 2.20.25.40: which copy this starts (the bridge reads it)
-        line = core.command_tool_line(project, tool['command'], file, self.shown_folder() or str(project), optional=tool.get('optional', False))
+        try:
+            line = core.command_tool_line(project, tool['command'], file, self.shown_folder() or str(project), optional=tool.get('optional', False))
+        except core.ZygoteError as error:
+            self.say(f'Command {tool["name"]} did not run: {error}')      # Z 2.20.25.69 (Luis): a command that does not execute says why in the Log, always (the error itself goes on to the caller: a box for a press, the answer for the bridge)
+            self.show_toast(f'{tool["name"]}: {error}')                 # Z 2.20.25.81 (Luis): the same words in a toast, so a command not found or with an error is seen
+            raise
         danger = core.command_danger(project, line)
         if danger:
             self.say(f'Tool {tool["name"]}: {danger}')
@@ -3415,6 +3776,7 @@ class MainWindow(QMainWindow):
 
     NO_REPO_TIP = 'This project has no .git folder yet: Git > Create repo makes one.'
     NO_REMOTE_TIP = 'Set a remote in Git > Git settings….'
+    FIRST_COMMIT_WORDS = 'First commit: press here, then push.'
 
     def update_git_actions(self):
         """The Git menu follows the project (Z 2.19.45): no .git folder greys out Commit, Push, New branch and Undo (only Create repo and Git settings stay); a repository
@@ -3434,7 +3796,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'message_strip'):
             self.message_strip.set_rest(f'Branch: {core.git_branch(project)}' if has and core.git_branch(project) else '')      # Z 2.20.25.10 (Luis): the branch name under the buttons
         self.create_repo_action.setEnabled(project is not None and not has)
-        self.create_repo_action.setToolTip('This project already has a Git folder.' if has else 'Makes a Git repository here (git init).')
+        self.create_repo_action.setToolTip('This project already has a Git folder.' if has else 'Opens Git settings, where the Create step makes the repository.')
         waiting = core.waiting_git_zip(project) if project is not None else None
         self.install_git_action.setEnabled(waiting is not None and not has)
         self.install_git_action.setToolTip(core.chatbot_texts()['git_zip_grey_tip'] if waiting is None else ('This project already has a Git folder.' if has else core.chatbot_texts()['git_zip_tip'].format(name=waiting.name)))
@@ -3442,6 +3804,32 @@ class MainWindow(QMainWindow):
         self.git_settings_action.setToolTip('The remote address and the program Commit uses.')
         if hasattr(self, 'commit_button'):
             self.commit_button.setEnabled(has)                       # the bar's Commit follows the menu's
+        if hasattr(self, 'commit_hint'):
+            first = has and not git_tools.has_commits(project)
+            self.commit_hint.set_reason(self.FIRST_COMMIT_WORDS if first else '')
+            ChatButtons.restyle(self.commit_button, bool(first))       # Z 2.20.25.43: yellow while the repository has no commit (state only)
+            self.commit_hint.set_info(self.commit_info(project) if has else '')
+        shown = git_tools.remote_shown(project) if project is not None else ''
+        self.open_remote_action.setEnabled(git_tools.web_address(shown))
+        self.open_remote_action.setToolTip(f'Opens {shown} in your browser.' if git_tools.web_address(shown) else 'Lights when Git settings holds a web address.')
+
+    def git_status(self):
+        """Git > Git status: a read-only window (the branch, the remote, the files that differ). One window: pressed again it is made again."""
+        project = self.need_project()
+        files = run_busy(core.ui_texts()['git_reading_busy'], functools.partial(git_tools.status_files, project), self)      # Z 2.20.25.47: the read runs on the one busy thread under the eye
+        window = getattr(self, 'git_status_window', None)
+        if window is not None and isValid(window):
+            window.close()
+        self.git_status_window = GitStatusDialog(core.clean_path(project).name, core.git_branch(project), git_tools.remote_url(project), files, self)
+        self.git_status_window.show()
+        self.say(f'Git status: {len(files)} file(s) differ from the last commit.')
+        return self.git_status_window
+
+    def commit_info(self, project):
+        """The hover bubble of Commit (Z 2.20.25.43): the branch and the remote address, in plain words."""
+        branch = core.git_branch(project) or 'no branch yet'
+        remote = git_tools.remote_url(project)
+        return f'Commits on branch {branch}. ' + (f'The remote is {remote}.' if remote else 'No remote address is saved yet.')
 
     def install_git_zip(self):
         """Git > Install temp/git.zip?: inflate the Git ZIP that waits in temp as the project's .git (loud when it cannot), then ask Delete or Keep. One press, one path (the offer after a pull is the same inflate)."""
@@ -3461,24 +3849,49 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def create_repo(self):
-        """Git > Create repo: git init in the project folder (one press, one command). Nothing of the project changes; the first Commit records it."""
+        """Make the repository in the project folder (the one path: Git > Create repo and the box's Create step end here). git init only; the address is saved by Save in Git settings. Never silent: the Log
+        and a toast say what was done (no window: the Git settings box stays open and shows the next step)."""
         project = self.need_project()
-        git_tools.init_repo(project)
-        self.say('Repository made here (.git). The first Commit records the project. To push it somewhere, set the remote in Git > Git settings….')
+        words = git_tools.create_repo(project)
+        self.say(words)
         self.show_toast('Repository made. You now have a .git folder.')
         self.update_git_actions()
         self.schedule_reload(self.FINISHED_WAIT_MS)
 
-    def git_push(self):
-        """Git > Push: one git push of the current branch to the remote set in Git settings."""
+    def open_remote_url(self):
+        """Git > Open remote URL: the address Git settings holds, in the person's own browser. Loud when it is not a web address or the browser could not take it."""
         project = self.need_project()
-        if git_tools.tortoise_available():                           # Z 2.19.126.89 (Luis): Tortoise is preferred, its own window shows everything
+        address = git_tools.remote_shown(project)
+        if not git_tools.web_address(address):
+            raise core.ZygoteError(f'Git settings holds {address or "no address"}, which is not a web address, so it cannot be opened in the browser.')
+        if not QDesktopServices.openUrl(QUrl(address)):
+            raise core.ZygoteError(f'The browser could not be opened with {address}.')
+        self.say(f'Opened {address} in the browser.')
+
+    def git_push(self):
+        """Git > Push. Z 2.20.25.43 (Luis): the chosen program decides. TortoiseGit: its own Push window. Command line: a small picker (local branch, remote, remote branch; a new remote branch name
+        makes it there) and one git push. Both reach the repository's saved remotes only."""
+        project = self.need_project()
+        if not git_tools.remote_url(project):                        # Z 2.20.25.42: origin is the one copy of the address; no origin, no push, in words
+            raise core.ZygoteError('No remote address is saved as origin. Set it in Git > Git settings…, then push.')
+        if git_tools.program() == 'tortoise' and git_tools.tortoise_available():
             git_tools.start_tortoise(project, 'push')
             self.say(f'Push: TortoiseGit window opened (project: {project}).')
             return
-        self.say(f'Pushing … (TortoiseGit not found, command line git: {git_tools.git_path()}, project: {project})')
+        picked = self.ask_transfer('push', project)
+        if picked is None:
+            self.say('Push cancelled.')
+            return
+        self.say(f'Pushing … (command line git: {git_tools.git_path()}, project: {project})')
         QApplication.processEvents()
-        self.say_git('push', lambda: git_tools.push(project), 'Pushed.')
+        self.say_git('push', lambda: git_tools.push(project, **picked), 'Pushed.')
+        self.update_git_actions()
+
+    def ask_transfer(self, kind, project):
+        """The Push or Pull picker of the command line; returns the arguments for git_tools.push / pull, or None when cancelled. Tests replace this."""
+        names = git_tools.remotes(project)
+        dialog = GitTransferDialog(kind, names, git_tools.branches(project), core.git_branch(project), lambda remote: git_tools.remote_branches(project, remote), self)
+        return dialog.choice() if dialog.exec() == QDialog.Accepted else None
 
     def say_git(self, what, action, done_word):
         """Z 2.19.126.89 (Luis): a git press is never silent. The Log gets git's own words (or that it said nothing) and a toast says it worked or why it did not; a failure is raised after it is said."""
@@ -3493,30 +3906,45 @@ class MainWindow(QMainWindow):
         self.show_toast(f'git {what}: {done_word}', seconds=5)
 
     def git_pull(self):
-        """Git > Pull: one git pull from the remote set in Git settings; the views are read again after it."""
+        """Git > Pull: the chosen program decides (Z 2.20.25.43). TortoiseGit: its Pull window. Command line: the picker (remote and its branch), then one git pull; the views are read again after it."""
         project = self.need_project()
-        if git_tools.tortoise_available():
+        if git_tools.program() == 'tortoise' and git_tools.tortoise_available():
             git_tools.start_tortoise(project, 'pull')
             self.say(f'Pull: TortoiseGit window opened (project: {project}).')
             self.schedule_reload(self.FINISHED_WAIT_MS)
             return
-        self.say(f'Pulling … (TortoiseGit not found, command line git: {git_tools.git_path()}, project: {project})')
+        if not git_tools.remote_url(project):
+            raise core.ZygoteError('No remote address is saved as origin. Set it in Git > Git settings….')
+        picked = self.ask_transfer('pull', project)
+        if picked is None:
+            self.say('Pull cancelled.')
+            return
+        self.say(f'Pulling … (command line git: {git_tools.git_path()}, project: {project})')
         QApplication.processEvents()
-        self.say_git('pull', lambda: git_tools.pull(project), 'Pulled.')
+        self.say_git('pull', lambda: git_tools.pull(project, **picked), 'Pulled.')
         self.schedule_reload(self.FINISHED_WAIT_MS)
 
     def git_settings(self):
-        """Git > Git settings…: TortoiseGit or the command line git (this computer's choice), and the address the project pushes to (this project's repository)."""
-        project = getattr(self, 'project', None)
-        has = project is not None and core.has_git(project)
-        dialog = GitSettingsDialog(git_tools.program(), self, git_tools.remote_url(project) if has else None)
-        if dialog.exec() == QDialog.Accepted:
-            git_tools.set_program(dialog.program())
-            self.say(f'Git program: {"TortoiseGit" if dialog.program() == "tortoise" else "command line git"}')
-            if has and dialog.remote_text() != git_tools.remote_url(project):
-                git_tools.set_remote(project, dialog.remote_text())
-                self.say(f'Remote address: {dialog.remote_text() or "none"}')
-            self.update_git_actions()
+        """Git > Git settings… and Git > Create repo (one box, one path). Z 2.20.25.43 (Luis): the box is modal and stays open until Exit; its Create, Commit and Push steps call this window's own
+        create_repo, commit and git_push; Save writes the program and the address (git_box_save)."""
+        project = self.need_project()
+        dialog = GitSettingsDialog(self, git_tools.program(), git_tools.remote_shown(project), self)
+        dialog.exec()
+        self.update_git_actions()
+
+    def git_box_state(self):
+        """What the Git settings box needs to light its steps, read from the repository's own files: has a repository, has a commit, has an origin."""
+        project = self.need_project()
+        has = core.has_git(project)
+        return {'repo': has, 'commits': has and git_tools.has_commits(project), 'origin': has and bool(git_tools.remote_url(project))}
+
+    def git_box_save(self, program, text):
+        """Save of the Git settings box: the program, and the address as origin (kept for later while there is no repository)."""
+        project = self.need_project()
+        git_tools.set_program(program)
+        self.say(f'Git program: {"TortoiseGit" if program == "tortoise" else "command line git"}')
+        self.say(git_tools.save_remote(project, text))
+        self.update_git_actions()
 
     def ask_text(self, title, label):
         """A line of text from the person ('' when cancelled). Tests replace this."""
@@ -3572,7 +4000,7 @@ class MainWindow(QMainWindow):
         self.schedule_reload(self.FINISHED_WAIT_MS)
 
     def undo_git_step(self):
-        """Project > Undo last Git step…: says in words what will happen, asks, then goes back one step (command line git; TortoiseGit opens its Reflog window)."""
+        """Git > Undo last local commit…: goes back over the last commit that is only here (command line git; TortoiseGit opens its Reflog window). Never touches anything already pushed."""
         project = self.need_project()
         if not core.has_git(project):
             raise core.ZygoteError('There is no .git folder in this project.')
@@ -3581,19 +4009,37 @@ class MainWindow(QMainWindow):
             self.say('TortoiseGit: Reflog opened (right-click the step to go back to).')
             return
         step = git_tools.last_step(project)
-        if not self.ask_yes('Undo last Git step', git_tools.undo_words(step) + '\n\nGo ahead?'):
+        if step['kind'] != 'commit':
+            raise core.ZygoteError(f'The last step is not a commit ({step["what"]}), so there is no local commit to undo.')
+        if git_tools.is_pushed(project):
+            raise core.ZygoteError('The last commit is already on the remote. Zygote never takes back what was pushed.')
+        if not self.ask_yes('Undo last local commit', git_tools.undo_words(step) + '\n\nGo ahead?'):
             return
         git_tools.undo_step(project, step)
         self.say(f'Undone: {step["what"]}')
         self.schedule_reload(self.FINISHED_WAIT_MS)
 
     def commit_command_line(self, project):
-        message = self.ask_text('Commit', 'Commit message (everything in the project folder is committed):')
-        if not message:
+        """Z 2.20.25.43 (Luis): the command line Commit box: the automated message filled in, the changed files ticked (new files listed, not ticked), Check all, Commit."""
+        picked = self.ask_commit(project)
+        if picked is None:
             self.say('Commit cancelled.')
             return
-        self.say(git_tools.commit_all(project, message))
+        message, files = picked
+        self.say(git_tools.commit_files(project, message, files))
+        self.update_git_actions()
         self.schedule_reload(self.FINISHED_WAIT_MS)
+
+    def ask_commit(self, project):
+        """The command line Commit box; returns (message, files) or None when cancelled. Tests replace this."""
+        dialog = GitCommitDialog(git_tools.auto_message(project), git_tools.status_files(project), self)
+        return (dialog.message_text(), dialog.chosen()) if dialog.exec() == QDialog.Accepted else None
+
+    def open_command_line_here(self):
+        """Git > Open command line here: a Command Prompt in the project folder (the way out to git itself)."""
+        project = self.need_project()
+        core.open_cli('cmd', project, False)
+        self.say(f'Command Prompt opened in {project}.')
 
     def commit(self):
         """Commit: COMMIT.bat runs TortoiseGit and waits for it, in a process of its own (never the Console tab: a program running under test is not stopped
@@ -3688,7 +4134,7 @@ class MainWindow(QMainWindow):
         prints to the one Console and ends by its own end, by Stop (every copy) or when Zygote closes. Said in the Log with the number now running."""
         view = self.console_view()
         already = view.running_count() if hasattr(view, 'running_count') else (1 if view.is_running() else 0)
-        view.start(command, self.need_project())                  # Z 2.19.57: the tabs stay where they are until the person moves them
+        view.start(command, self.need_project(), env=env_vars.process_environment(self.need_project()))                  # Z 2.20.25.75: the project's variables, for this program only. Z 2.19.57: the tabs stay where they are until the person moves them
         self.stop_button.setEnabled(True)
         self.debugger.sync()
         view.setFocus()                                           # typing goes straight into the first program
@@ -4177,6 +4623,7 @@ class MainWindow(QMainWindow):
         """Closing with a program still running in the Console or a shell tab asks first; yes ends it (nothing is left running after Zygote
         closes). The drag bars are kept where they are."""
         self.dock_all_torn()
+        self.upkeep.end()
         self.scout.stop()
         self.mcp_off(quiet=True)                                  # the bridge goes with the window: nothing answers after Zygote closes
         self.mcp_detach()                                         # Z 2.19.126.72: so does this window's attachment to another window's bridge
@@ -4244,15 +4691,37 @@ class MainWindow(QMainWindow):
     # ---- the MCP button (Z 2.19.126.61) ------------------------------------------------------------------------------------
     def mcp_clicked(self):
         """Z 2.19.126.68: the button only turns MCP ON. Green (this window's bridge, or another Zygote's seen answering) it never turns MCP off: a press gives the chatbot a fresh token.
-        MCP ends only through the red X of the MCP controls of the Zygote that started it."""
+        Z 2.20.25.67 (Luis): with nothing on, the press starts the MCP Portal (its own program, its own window); the button does not turn green by itself: the window lights it when it next sees the portal
+        answering (the look on entering the window), as it does for a portal started any other way."""
         if self.mcp is not None:
             self.mcp_button.setChecked(True)
             self.mcp_refresh_token()
         elif self.mcp_seen:
             self.mcp_button.setChecked(True)
             self.mcp_token_from_bridge()
+        elif self.mcp_portal_asked:
+            self.mcp_button.setChecked(False)
+            self.say('MCP: this window started the MCP Portal; it looks for it now (no second portal is started).')
+            self.mcp_look()                                      # Z 2.20.25.70 (Luis, MCP PORTAL FIXES, slow to go green): the button lit only when the window was next entered; a press now looks at once, and a second press never started a second portal
         elif self.mcp_button.isChecked():
-            self.mcp_on()
+            self.mcp_button.setChecked(False)
+            self.mcp_portal_start()
+
+    def mcp_button_menu(self, position):
+        """Z 2.20.25.64 (Luis): right-click the MCP button > Start MCP Portal. The same start as a press on the button (one path)."""
+        menu = QMenu(self)
+        menu.addAction('Start MCP Portal', self.mcp_portal_start)
+        menu.exec(self.mcp_button.mapToGlobal(position))
+
+    def mcp_portal_start(self):
+        if self.mcp is not None or self.mcp_seen:
+            self.say('MCP: the bridge is already on, so the MCP Portal was not started.')
+            self.show_toast('MCP is already on', seconds=6)
+            return
+        started = core.start_mcp_portal(self.need_project())
+        self.mcp_portal_asked = True
+        self.say(f'MCP: the MCP Portal was started from {started}. This window lights the MCP button when it sees the portal answering.')      # Z 2.20.25.69: which copy, so an old one is never a mystery
+        self.show_toast('MCP Portal started', seconds=6)
 
     def mcp_token_from_bridge(self):
         """Z 2.19.126.69: a window that did not start the bridge asks it (on this computer only) for a fresh token and types it into its own chat. The red X of the owner ends MCP."""
@@ -4267,8 +4736,9 @@ class MainWindow(QMainWindow):
     def mcp_bubble(self, payload):
         """The words of the yellow bubble over the green button (empty = the button is out). The tooltip stays only while the button is out."""
         words = core.mcp_texts()['texts']['bubble'].format(project=payload['project'], started=payload['started']) if payload else ''
-        self.mcp_hint.set_reason(words)
-        self.mcp_button.setToolTip('' if payload else MCP_TIP)
+        self.mcp_hint.set_reason('')                                                  # Z 2.20.25.46 (Luis): in = no bubble; its words (who started the bridge) go into the tooltip with what a press does
+        self.mcp_hint.set_info('' if payload else core.ui_texts()['mcp_off_bubble'])
+        self.mcp_button.setToolTip(core.ui_texts()['mcp_on_tip'] + (' ' + words if words else '') if payload else '')
 
     def mcp_refresh_token(self):
         """The green button of the window that owns the bridge: the project name and its token (the same every time) are typed into the chat."""
@@ -4311,12 +4781,16 @@ class MainWindow(QMainWindow):
         if self.mcp is not None or self.restarting:
             return
         self.mcp_seen = payload is not None
+        if self.mcp_seen:
+            self.mcp_portal_asked = False                        # seen answering: the next press is an ordinary one
         if self.mcp_button.isChecked() != self.mcp_seen:
             self.mcp_button.setChecked(self.mcp_seen)
         self.mcp_bubble(payload)
         if payload is None:
             self.mcp_detach()
         elif self.project is not None:
+            if self.mcp_attached is not None and self.mcp_attached.refused:
+                return                                           # Z 2.20.25.90 (Luis, the 409 spam): a refusal is remembered; no new window id, thread and call at every focus. The bridge going away (payload None) lets go of it, and the next look asks afresh
             if self.mcp_attached is None or not self.mcp_attached.is_attached():
                 self.mcp_detach()
                 self.mcp_attached = AttachedBridge(self, Path(self.project).name)
@@ -4782,6 +5256,8 @@ class MainWindow(QMainWindow):
         if report is None:
             self.say(f'Cancelled: {Path(zip_path).name} left alone (the locked files asked about were not decided)')
             return None
+        if report.get('staged'):                                    # Z 2.20.25.54: this Zygote's own code is only STAGED: nothing running changes until Restart
+            return self.staged_landed(zip_path, report)
         self.update_revert_window()
         self.note(f'Installed {Path(zip_path).name}: {report["before"] or "?"} -> {report["after"] or "?"}' +
                   (f' ({len(report.get("kept", []))} locked kept)' if report.get('kept') else ''),
@@ -4800,6 +5276,8 @@ class MainWindow(QMainWindow):
         elif report.get('copy_kept'):
             self.say(f'A copy of this ZIP is kept in the zip folder as {report["copy_kept"]}' + (f'; deleted the oldest: {", ".join(report["copy_pruned"])}' if report.get('copy_pruned') else '') + '.')
         self.tell_copy_notes(report.get('copy_notes') or [])
+        if report.get('version_shortened'):
+            self.say(core.version_shortened_sentence(report['version_shortened']))         # Z 2.20.25.90 (Luis): the ZIP brought the old long name: VERSION.txt was put to the rule
         if report.get('core_kept'):
             sentence = core.core_guard_sentence(report['core_kept'])
             self.say(sentence)
@@ -4807,6 +5285,11 @@ class MainWindow(QMainWindow):
             self.show_toast(sentence, seconds=8)                  # Z 2.19.80: nothing failed, so it is a calm toast; Send ZIP lights up (the chat's core is the old one)
         else:
             self.show_toast(f'Updated to {report["after"] or "?"}' + (f'  (older than {report["before"]})' if direction == 'back' else ''))
+        for sentence in (core.commands_kept_sentence(report['commands_kept']) if report.get('commands_kept') else '', core.commands_changed_sentence(report.get('commands_changed') or [])):
+            if sentence:                                                    # Z 2.20.25.61 (Luis): a pull says what it did to the commands
+                self.say(sentence)
+                self.note(sentence)
+                self.show_toast(sentence, seconds=8)
         names = core.protected_folders(report['skipped'])
         if names:
             self.say_protected('Not overwritten:', names)
@@ -4822,6 +5305,51 @@ class MainWindow(QMainWindow):
         if report['restart_needed']:
             self.offer_restart(headline)
         return report
+
+    def staged_landed(self, zip_path, report):
+        """Z 2.20.25.54 (Luis): the pull of this Zygote's own code was staged. Said in the Log, the top line says "staged for", ONE non-modal Restart box says the version (a newer one only changes its words)."""
+        text = f'{Path(zip_path).name}: core {report["after"]} is staged (running {report["before"] or "?"}). Nothing of the running program changed; Restart starts it.'
+        if report.get('replaced'):
+            text += f' It replaced the staged {report["replaced"]}.'
+        self.say(text)
+        self.note(text, {'zip': Path(zip_path).name, 'before': report['before'], 'after': report['after'], 'staged': True})
+        if report.get('core_kept'):
+            self.say(core.core_guard_sentence(report['core_kept']))
+        self.refresh_core_header()
+        self.show_toast(f'Core {report["after"]} staged')
+        if getattr(self, 'chatbot_panel', None) is not None:
+            self.chatbot_panel.refresh_send_light()
+        self.show_restart_required()
+        return report
+
+    def apply_staged_core(self):
+        """Z 2.20.25.54: Restart was pressed with a core staged: it is written NOW, with no event loop between the write and the new start (the old code must not run over the new files). False = nothing was
+        written and nothing restarts (the reason is said). Tests replace this."""
+        eye = BusyEye(core.ui_texts()['core_applying_busy'])          # Z 2.20.25.83 (Luis): the write freezes the window for a while: the words say so first (painted once; no thread, no event loop during the write)
+        eye.show()
+        QApplication.processEvents()
+        try:
+            wrote_from = time.perf_counter()
+            try:
+                report = core.apply_staged()
+            except core.HeldFiles as asked:
+                eye.close()
+                chosen = self.ask_held(asked.files)
+                if chosen is None:
+                    self.say('Restart cancelled: the staged core was not written (the locked files were not decided).')
+                    return False
+                eye.show()
+                QApplication.processEvents()
+                report = core.apply_staged(set(chosen))
+        except core.ZygoteError as error:                            # LockedFiles is one: the staged core stays staged, nothing was changed
+            eye.close()
+            self.say(f'Restart cancelled: the staged core could not be written: {error}')
+            self.show_error(str(error))
+            return False
+        eye.close()
+        core.record_landed(core.ZYGOTE_ROOT, report, staged=True)       # Z 2.20.25.62 (Luis, SERIOUS): what the pull wrote is what the chat holds: the push request must not list the pulled files as the person's changes
+        self.say(f'The staged core {report["after"]} is written ({report["written"]} files, {time.perf_counter() - wrote_from:.1f} s); Zygote starts it now.')
+        return True
 
     def show_skipped_names(self, project, odd):
         """Z 2.20.8 (Luis): names the pull did not write (letters outside plain ASCII): the Log names each one, then the panel lists them with Delete for the copies already on the disk. Tests replace this."""
@@ -4862,14 +5390,14 @@ class MainWindow(QMainWindow):
     def install_asking(self, zip_path, project):
         """core.install_zip, and when locked files in the ZIP need a decision, the panel asks. None = the person cancelled the panel (nothing was changed)."""
         try:
-            return core.install_zip(zip_path, project)
+            return run_busy(core.ui_texts()['installing_busy'], lambda: core.install_zip(zip_path, project))      # Z 2.20.25.45 (Luis): the Cylon eye is up from the press until the ZIP is in (an eye that never goes away is the bug signal)
         except core.HeldFiles as asked:
             self.close_toast()
             chosen = self.ask_held(asked.files)
             if chosen is None:
                 return None
             self.show_toast(f'Updating from {Path(zip_path).name} …', hold=True)
-            return core.install_zip(zip_path, project, set(chosen))
+            return run_busy(core.ui_texts()['installing_busy'], lambda: core.install_zip(zip_path, project, set(chosen)))
 
     def drag_in_progress(self):
         """Z 2.20.25.28 (Luis, SERIOUS): True while a mouse button is held anywhere Qt can tell (a file being dragged). No window of Zygote's opens then: a window opened under an OS drag leaves the drag ghost stuck on the
@@ -5011,6 +5539,7 @@ class MainWindow(QMainWindow):
         panel.hello_due = panel.new_project and bool(chosen)
         panel.heard.connect(self.chatbot_heard)
         panel.log_line.connect(self.say)
+        panel.chat_command.connect(self.chat_command)                    # Z 2.20.25.100: ZYGOTE <command> lines of the chat
         panel.changed_files.connect(lambda rows, shown=project: self.guarded(lambda: self.debugger.show_changed(shown, rows)))
         panel.working.connect(self.chatbot_working)
         panel.handoff_show.connect(self.show_handoff)
@@ -5117,6 +5646,7 @@ class MainWindow(QMainWindow):
         panel.bubble_due = new                                               # Z 2.19.102: the welcome bubble shows when the pick is made
         panel.heard.connect(functools.partial(self.helper_heard, panel))      # Z 2.19.103: a helper in the back is quiet
         panel.log_line.connect(self.say)
+        panel.chat_command.connect(self.chat_command)                      # Z 2.20.25.100: a helper's chat can give ZYGOTE commands too
         panel.changed_files.connect(lambda rows, shown=project: self.guarded(lambda: self.debugger.show_changed(shown, rows)))      # Z 2.19.123.2: a helper's right click on Push ZIP lists its changed files (nothing was connected: it showed nothing)
         panel.working.connect(self.chatbot_working)
         panel.handoff_to_primary.connect(self.helper_handoff_to_primary)
@@ -5232,17 +5762,39 @@ class MainWindow(QMainWindow):
         self.hide_helper(panel)
 
     def restore_helpers(self):
-        """Z 2.19.123: every saved helper that was not hidden comes back with the main chat (tab, or its own window where it was). A helper that cannot open says so in the Log."""
+        """Z 2.19.123: every saved helper that was not hidden comes back with the main chat (tab, or its own window where it was). A helper that cannot open says so in the Log.
+        Z 2.20.25.74 (Luis, STARTUP: the chatbot window took 5 s, 2 s for Main's view and 3 s for the helper's, all on the window's thread): a web view can only be made on the window's thread and in one call, so the
+        helpers' views are made ONE AT A TIME, each as its own queued event, AFTER Main's page has loaded (the window can be used between two of them). A helper picked in the Helpers list before its turn is made at once (open_helper)."""
         primary = self.chatbot_panel
         if primary is None or not primary.url:
             return
-        for record in core.shown_helpers(self.project):
-            if record['id'] in self.helper_panels:
-                continue                                                    # Z 2.19.123.3: one that is already open stays as it is (a pick, not this, brings it forward)
+        self.helper_records_waiting = [record for record in core.shown_helpers(self.project) if record['id'] not in self.helper_panels]      # Z 2.19.123.3: one that is already open stays as it is (a pick, not this, brings it forward)
+        if not self.helper_records_waiting:
+            return
+        self.say(f'{len(self.helper_records_waiting)} helper chat(s) will be made after the main chat has loaded.')
+        if primary.page_is_loaded:
+            self.helper_build_wanted.emit()
+        else:
+            primary.loaded_once.connect(self.helper_build_wanted)           # the page said it has loaded (or did not): the helpers' turn; an emit with nobody waiting does nothing
+
+    def build_next_helper(self):
+        """The view of the NEXT waiting helper is made, then the one after it is asked for as a new event. Nothing waits on a clock: each one follows the end of the one before."""
+        if self.chatbot_panel is None:
+            self.helper_records_waiting = []                              # the main chat is gone: nothing is made for it
+            return
+        if not self.helper_records_waiting:
+            return
+        record = self.helper_records_waiting.pop(0)
+        if record['id'] not in self.helper_panels:                        # one that was opened by hand in the meantime is already there
+            started = time.perf_counter()
             try:
                 self.open_helper(record['id'], True)
             except core.ZygoteError as error:
                 self.say(f'Helper {record["name"]} did not come back: {error}')
+            else:
+                self.say(f'Start-up: helper {record["name"]} made after the main chat loaded, took {time.perf_counter() - started:.2f} s')
+        if self.helper_records_waiting:
+            self.helper_build_wanted.emit()
 
     def remove_helper(self, panel):
         """Delete chatbot (a helper's right-click): the helper's tab ends and Zygote's record of it is deleted (the chat stays on the chatbot's site). Asks first."""
@@ -5342,6 +5894,7 @@ class MainWindow(QMainWindow):
         self.parked_helpers = []                               # a helper cannot live without the main chat's sign-in: it ends first
 
     def chatbot_closed(self):
+        self.helper_records_waiting = []                              # Z 2.20.25.74: no helper is made for a main chat that has ended
         self.remove_chatbot_tab()
         self.say('Chatbot: tab closed.')
 
@@ -5584,12 +6137,13 @@ class MainWindow(QMainWindow):
         if self.restarting:                                       # Z 2.19.125.1: Restart was pressed: no second box while the window is going away
             return
         if self.restart_box is not None:
+            self.restart_box.setText(self.restart_words())             # Z 2.20.25.54: ONE box, never stacked: a newer staged core only changes its words
             self.restart_box.raise_()
             return
         texts = core.chatbot_texts()
         box = QMessageBox(self)
         box.setWindowTitle(texts['restart_title'])
-        box.setText(texts['restart_required'])
+        box.setText(self.restart_words())
         button = box.addButton(texts['restart_button'], QMessageBox.AcceptRole)
         button.clicked.connect(functools.partial(self.restart, updated=True))
         box.finished.connect(self.restart_box_closed)
@@ -5597,12 +6151,55 @@ class MainWindow(QMainWindow):
         self.restart_box = box
         box.show()
 
+    def restart_words(self):
+        """The words of the Restart box: the staged core's version when one waits, else the plain 'Restart required'."""
+        staged = core.staged_version()
+        texts = core.chatbot_texts()
+        return texts['restart_staged'].format(version=staged) if staged else texts['restart_required']
+
+    def offer_setup(self):
+        """Z 2.20.25.83 (Luis): after the project is open and the window is up, ONE check by file (no timer, no thread): the project environment is not built, or the launcher is not written. Then one box says Setup must be run
+        (not modal; the same box for a project updated in place and one just cloned on a new computer). Nothing starts by itself: the button Run setup is the press that starts the setup of this system, like the setup rocket."""
+        if self.project is None or self.restarting or self.setup_box is not None:
+            return
+        reasons = os_launcher.setup_needed(self.project)
+        if not reasons:
+            return
+        self.say('Setup must be run: ' + '; '.join(reasons) + '.')
+        box = QMessageBox(self)
+        box.setWindowTitle('Zygote \u2014 Setup must be run')
+        box.setText('Setup must be run for this project:\n\n' + '\n'.join(f'  \u2022 {one}' for one in reasons) + '\n\nSetup builds the environment and writes the launcher.')
+        button = box.addButton('Run setup', QMessageBox.AcceptRole)
+        box.addButton('Later', QMessageBox.RejectRole)
+        button.clicked.connect(lambda: self.guarded(self.run_setup_rocket))
+        box.finished.connect(self.setup_box_closed)
+        box.setWindowModality(Qt.NonModal)
+        box.setWindowFlag(Qt.WindowStaysOnTopHint, True)              # Z 2.20.25.89 (Luis, repeated: 85's raise was not enough, the box still ended up BEHIND the window): the box stays above the window, the way the MCP question box does. It is closed by Run setup or Later, so it never stays on top of anything else for long
+        self.setup_box = box
+        box.show()
+        box.raise_()                                                  # Z 2.20.25.85 (Luis, serious: the box came up behind the window and froze it): in front, and given the focus, at the moment it is shown
+        box.activateWindow()
+
+    def setup_box_closed(self, _result=0):
+        self.setup_box = None
+
     def restart_box_closed(self, _result=0):
         self.restart_box = None
         self.stale_open = False                                       # closed with the X: it comes back at the next activation, because the restart is still required
 
     def restart(self, updated=False):
+        """Z 2.20.25.96 (Luis, voice, Dec 22): says the time at the press and when the new Zygote has been started (the wait of seconds to minutes sits between the two lines)."""
+        began = time.perf_counter()
+        self.say('Restart: button pressed.')
+        if not self.restart_work(updated):
+            self.say(f'Restart: not started ({time.perf_counter() - began:.1f} s after the press).')
+            return
+        self.say(f'Restart: the new Zygote was started {time.perf_counter() - began:.1f} s after the press.')
+
+    def restart_work(self, updated=False):
         """Start the new Zygote and close this one. When the Chatbot tab is open it comes back after the restart (the new Zygote gets the message --chatbot)."""
+        if core.staged_zip() is not None and not self.apply_staged_core():      # Z 2.20.25.54: the staged core is written at THIS press and nowhere else
+            return False
         self.restarting = True                                 # Z 2.19.125.1: set FIRST: the window's activation while the new Zygote starts must not put up another box
         self.say('Zygote is restarting. If it does not come back by itself, start Zygote again by hand.')          # in the Log: the window closes at once, a toast would go with it
         if self.chatbot_panel is not None:
@@ -5614,6 +6211,7 @@ class MainWindow(QMainWindow):
         if self.instance is not None:
             self.instance.release()
         self.close()
+        return True
 
     # ---- events ----------------------------------------------------------------------------------------------
     def dragged_paths(self, event):
@@ -5893,8 +6491,25 @@ class MainWindow(QMainWindow):
             self.time_focus_step('refresh', self.refresh)
             self.time_focus_step('mcp_look', self.mcp_look)
             if self.chatbot_panel is not None:
-                self.time_focus_step('core state', self.chatbot_panel.refresh_core_state)                  # the Update core light follows the disk each time the window is entered (a file read, no process)
+                self.time_focus_step('core state asked', self.chatbot_panel.ask_core_state)                  # Z 2.20.25.74: the Update core light follows the disk each time the window is entered: the read is made by the upkeep thread, the answer lights the buttons a little later
         super().changeEvent(event)
+
+    def upkeep_answered(self, who, answer):
+        """The upkeep thread's answer, on the window's own thread. An error of the read is said loudly in the Log (never lost, and never an error window: the read runs beside the window's own writes, so one that met a
+        file half written is the next focus's to read again; a file that is really damaged says so at every focus). An answer for a chat that is not this window's chat any more (closed, another project) is dropped."""
+        if isinstance(answer, BaseException):
+            self.say(f'ERROR: status upkeep could not read the disk ({type(answer).__name__}: {answer}); the lights stay as they were until the next focus.')
+            return
+        if who is self:
+            self.links_scanned(answer)
+            return
+        if isinstance(who, ProjectWatcher):                      # Z 2.20.25.76: a panel's project watcher (its walk was made by the thread); a watcher that is gone is dropped
+            if isValid(who) and not self.restarting:
+                who.apply(answer)
+            return
+        if who is not self.chatbot_panel or self.restarting:
+            return
+        who.core_state_answered(answer)
 
     def time_focus_step(self, name, step):
         """Z 2.20.25.19 (Luis: a window takes 3-4 s to answer when another Zygote window gives it focus): each step of getting focus is timed; one that takes over 0.25 s is named in the Log with its project and time,
@@ -5902,6 +6517,6 @@ class MainWindow(QMainWindow):
         started = time.perf_counter()
         result = step()
         took = time.perf_counter() - started
-        if took > 0.25:
+        if took > 0.02:                                     # Z 2.20.25.76 (Luis, drag lag): a step over 20 ms is named (it was 0.25 s: too coarse to see a jumpy drag)
             self.say(f'FOCUS: {name} took {took:.2f} s in {self.project.name if self.project else "no project"} (getting focus waits for it).')
         return result

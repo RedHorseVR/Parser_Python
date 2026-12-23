@@ -9,6 +9,18 @@ from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 
+def full_size(pixmap, side):
+    """Z 2.20.25.83 (Luis: 'use a full-sized icon, not these tiny half-sized ones'): QIcon.pixmap never makes a picture bigger than the file holds, so a 32 pixel icon file showed small in the 64 pixel place.
+    A picture smaller than the place is scaled up (smoothly) to fill it; a big enough one is left as it is."""
+    ratio = pixmap.devicePixelRatio()
+    wanted = int(side * ratio)
+    if pixmap.isNull() or max(pixmap.width(), pixmap.height()) >= wanted:
+        return pixmap
+    bigger = pixmap.scaled(wanted, wanted, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    bigger.setDevicePixelRatio(ratio)
+    return bigger
+
+
 class DropOutline(QWidget):
     """Z 2.20.25.13 (Luis): the dotted line round the Run test caption and its icon together: they are one drop target. It lies over the window (the caption is in the menu row, the icon in the
     toolbar), lets every mouse event through, and is placed by HeaderPlace."""
@@ -172,10 +184,18 @@ class HeaderPlace(QObject):
             top = menu_left.y() + self.caption.y()
             box = QRect(min(icon_left.x(), centre - caption_w // 2), top, 0, 0)
             right = max(icon_left.x() + icon_w, centre + caption_w // 2)
-            bottom = icon_left.y() + icon_h
+            picture = self.icon.pixmap()
+            shown = picture is not None and not picture.isNull()
+            bottom = icon_left.y() + icon_h if shown else top + caption_h      # Z 2.20.25.83 (Luis): with the picture under it the dotted line goes round the words AND the picture; with no picture (collapsed) only round the words 'Run test'
+            if not shown:
+                box.setLeft(centre - caption_w // 2)
+                right = centre + caption_w // 2
             box.setRight(right)
             box.setBottom(bottom)
-            self.outline.setGeometry(box.adjusted(-4, -2, 4, 3))
+            frame = box.adjusted(-4, -2, 4, 3)
+            if frame.top() < 2:                                                # the frame's top line must not lie under the window's drag bar: a few pixels down
+                frame.setTop(2)
+            self.outline.setGeometry(frame)
             self.outline.raise_()
 
     def place_core(self, title_x=None, title_w=None):

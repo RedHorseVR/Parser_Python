@@ -119,6 +119,13 @@ workflow is recorded with the same care as the code.
   old idle timer is gone from every rule, in every project). One shutdown (the red X, or a panel's close button) brings
   every related server down. The lifecycle stays simple (start, stop, check); there is no machinery to reuse or judge an
   already-running server.
+- (2026-12-20, Luis) **A program may start another program: start and forget.** When a program is authorized to start
+  another program (the user pressed the button that starts it), the other program is NOT part of the first. The starter
+  does not track it, restart it, judge it or stop it, and it does not care whether it outlives the starter. The started
+  program owns its own window and its own Stop button. The MCP Portal is such a program: it survives Zygote restarts and
+  core updates. This narrows "never leave anything running", "one shutdown brings every related server down" and "nothing
+  runs from one session to the next" for authorized separate programs only; a start still comes only from a user's
+  button press, never from a timer, a retry or a failed detection.
 
 ### One job, one code path
 - **Things that do the same job run on ONE shared method.** Like items (lists, cards, kinds of record) share one routine

@@ -81,3 +81,17 @@ Z_2.20.21: core.ui_texts has new_project_review_one.
 - Z_2.20.25.38: core.kept_zip_name, kept_copy_noteZ_2.20.25.39: one page script (cards_script); handoff_script() removed; CardFinder.offered/unoffered; keep_pulled_zip returns 4 values.
 Z_2.20.25.40: View.start makes copies (terminal); run_in_console never asks; tell_copy; BusySplash uses the Cylon eye.
 Z_2.20.25.41: core.find_runner skips Store entries; entry_command_why; run_project logs the words.
+Z_2.20.25.42: Git settings box (Create buttons, address note, github button), Open remote URL, first-commit bubble.
+Z_2.20.25.43: git_tools remotes/remote_branches/push/pull pickers args/auto_message/status_files/commit_files/is_pushed; create_repo(project) only.
+Z_2.20.25.44: win_repair.py (standard library only, beside bootstrap.py) is the repair scan; bootstrap.env_moved_reason uses it.
+Z_2.20.25.45: core.is_baseline_file, deprecated_files, remove_deprecated, run_os_repair, os_folder, wiring_report; give_setup writes baseline files again; pathsetup has ZYGOTE_PYTHON (python.exe) and ZYGOTE_PYTHONW (pythonw.exe).
+Z_2.20.25.46: core.scan_report; win_repair.find_command_paths (beside win_repair.py).
+Z_2.20.25.47: git_tools.status_files (line endings); os_open.project_setup_script; core.DEPRECATED_MODEL.
+Z_2.20.25.48: log_window DEFAULT 20 minutes; '---' header lines carry a time.
+- 49: core.shortcut_target; make_launcher/create_shortcut/shortcuts_wrong use it.
+- 50: nothing in core; the launcher lives in app_tree/OS_setup/Win11.
+
+Z_2.20.25.51: core.REASON_SWITCH; the different-versions message says to restart Zygote.
+
+Z_2.20.25.52: the missing-variable message in shortcut_target says to start the program again.
+Z_2.20.25.54: core.install_zip(apply=) stages own app/ changes; stage folder .zygote/staged is sacred and never zipped.

@@ -26,6 +26,7 @@ class AttachedBridge(WindowSide):
         self.connection = None
         self.thread = None
         self.attached = False                                  # the owner has answered the attach (the worker sets it)
+        self.refused = ''                                      # Z 2.20.25.90 (Luis): the words of a refusal ('' = never refused): the window keeps this object and does not ask again at every focus
 
     def start(self):
         if self.thread is not None:
@@ -47,6 +48,7 @@ class AttachedBridge(WindowSide):
             answer = connection.getresponse()
             if answer.status != 200:
                 cause = f'the bridge refused the attachment (status {answer.status}): {answer.read().decode("utf-8", "replace")}'
+                self.refused = cause
                 self.note(f'MCP: {cause}')
                 return
             self.attached = True

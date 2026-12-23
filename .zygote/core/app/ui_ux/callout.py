@@ -78,11 +78,13 @@ class LitHint(QObject):
     QUARTER_LEAST = 260                                 # the bubble is a quarter of the window wide, but never narrower than this
     """Owns one bubble for one button. set_reason(text): the words (empty = the button is not lit, nothing shows). The button's events do the rest."""
 
-    def __init__(self, button, reason='', blue=False):
+    def __init__(self, button, reason='', blue=False, above=False):
         super().__init__(button)
+        self.above = above                               # Z 2.20.25.46 (Luis): True = the bubble always stands ABOVE the button, even over the window's edge (a button in the top bar: the cursor hid a bubble under it)
         self.blue = blue
         self.button = button
         self.reason = reason
+        self.info = ''
         self.bubble = None
         button.installEventFilter(self)
 
@@ -100,17 +102,26 @@ class LitHint(QObject):
         elif self.live() is not None and self.bubble.isVisible():
             self.show()                                  # the reason changed while the mouse is over it
 
+    def set_info(self, info):
+        """Z 2.20.25.43: plain words the hover bubble shows while no reason is set (the Commit button: the branch and the remote address)."""
+        self.info = info or ''
+        if not self.info and not self.reason:
+            self.hide()
+
+    def words(self):
+        return self.reason or self.info
+
     def show(self):
         window = self.button.window()
         old = self.live()
-        if old is not None and old.parent() is not window:
+        if old is not None and (old.parent() is not window or old.outside != (self.above or bool(getattr(window, 'bubbles_outside', False)))):
             old.hide()                                   # the button moved to another window (tear off / dock back): that window's bubble is left behind
             old.deleteLater()
             self.bubble = None
-        outside = bool(getattr(window, 'bubbles_outside', False))
+        outside = self.above or bool(getattr(window, 'bubbles_outside', False))
         if self.bubble is None:
             self.bubble = CalloutBubble(window, outside, self.blue)
-        self.bubble.set_words(self.reason, max(self.QUARTER_LEAST, window.width() // 4))
+        self.bubble.set_words(self.words(), max(self.QUARTER_LEAST, window.width() // 4))
         if outside:
             self.show_outside(window)
             return
@@ -145,9 +156,9 @@ class LitHint(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
-        if kind == QEvent.ToolTip and self.reason:
+        if kind == QEvent.ToolTip and self.words():
             return True                                  # Z 2.19.103: a lit button shows its bubble; the tooltip waits (it is back when the button is not lit)
-        if kind == QEvent.Enter and self.reason:
+        if kind == QEvent.Enter and self.words():
             self.show()
         elif kind in (QEvent.Leave, QEvent.MouseButtonPress, QEvent.Hide):
             self.hide()

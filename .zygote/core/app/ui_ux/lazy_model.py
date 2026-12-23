@@ -494,6 +494,9 @@ class LazyModel(Tint, QAbstractItemModel):
             return QIcon(str(core.ZIPPER_ICON))
         if suffix == '.ico':
             return QIcon(str(path))
+        mine = None if getattr(self, 'project_root', None) is None else core.project_file_icon(self.project_root, suffix)          # Z 2.20.25.91 (Luis): a file of the project's own type (File extensions) wears the project's icon
+        if mine is not None:
+            return QIcon(str(mine))
         if suffix in ('.exe', '.lnk', '.scr'):                 # these carry a picture of their own: only the real file knows it
             return self.provider.icon(QFileInfo(str(path)))
         if suffix not in self.type_icons:                      # a file that does not exist is asked for by its type alone: no overlay

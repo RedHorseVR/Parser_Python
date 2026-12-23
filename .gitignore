@@ -11,3 +11,4 @@ BackupVFC
 # The launcher icon Setup makes holds this computer's paths: never committed or shipped.
 *.lnk
 *_zide
+/app/OS_launcher/

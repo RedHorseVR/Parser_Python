@@ -9,13 +9,29 @@ from PySide6.QtGui import QGuiApplication
 from functional import core
 
 
-class ProjectWatcher(QObject):
-    changed = Signal()                                   # something in the project changed, or the window came back (an edit made elsewhere is seen here)
-    problem = Signal(str)                                # a folder or a file that cannot be watched (named once)
+def wanted_for(project):
+    """(folders, files) to watch: the files a ZIP carries (outside .zygote) and the folders that hold them. Plain data, no Qt: the walk over the project (Z 2.20.25.76: made by the upkeep thread when the window is entered)."""
+    folders, files = {str(project)}, []
+    for path, name in core.package_files(project, False, False):
+        if core.under(name, '.zygote'):
+            continue
+        files.append(str(path))
+        folders.add(str(path.parent))
+    return sorted(folders), files
 
-    def __init__(self, project, parent=None):
+
+class ProjectWatcher(QObject):
+    changed = Signal()                                   # something in the project changed (an edit made elsewhere is seen here)
+    problem = Signal(str)                                # a folder or a file that cannot be watched (named once)
+    behind_read = Signal(object)                         # Z 2.20.25.76: how far the chat is behind, read by the upkeep thread when the window was entered (a helper's panel draws its Push light from it)
+
+    def __init__(self, project, parent=None, upkeep=None, behind=None):
+        """Z 2.20.25.76 (Luis, the drag lag after focus): `upkeep` is the window's ONE status-upkeep thread; with it, entering the application asks the thread for the walk over the project (the watch list, and for a helper
+        how far the chat is behind) and nothing is read on the window's thread. `behind` gives the request of a helper's panel ({'project','helper','address'}) or None. Without `upkeep` (a test) the walk is made here."""
         super().__init__(parent)
         self.project = Path(project)
+        self.upkeep = upkeep
+        self.behind = behind
         self.reported = set()
         self.queued = False
         self.watcher = QFileSystemWatcher(self)
@@ -25,18 +41,11 @@ class ProjectWatcher(QObject):
         self.watch()
 
     def wanted(self):
-        """(folders, files) to watch: the files a ZIP carries (outside .zygote) and the folders that hold them."""
-        folders, files = {str(self.project)}, []
-        for path, name in core.package_files(self.project, False, False):
-            if core.under(name, '.zygote'):
-                continue
-            files.append(str(path))
-            folders.add(str(path.parent))
-        return sorted(folders), files
+        return wanted_for(self.project)
 
-    def watch(self):
-        """Watch what is not watched yet (a file replaced by an editor drops out of the list and is added again)."""
-        folders, files = self.wanted()
+    def watch(self, wanted=None):
+        """Watch what is not watched yet (a file replaced by an editor drops out of the list and is added again). `wanted` is the list the upkeep thread already walked."""
+        folders, files = self.wanted() if wanted is None else wanted
         have = set(self.watcher.directories()) | set(self.watcher.files())
         for path in folders + files:
             if path in have:
@@ -58,5 +67,16 @@ class ProjectWatcher(QObject):
         self.changed.emit()
 
     def state_changed(self, state):
-        if state == Qt.ApplicationActive:
+        """The application was entered. With the upkeep thread the walk is asked of it (the answer comes to apply); the window's thread only asks."""
+        if state != Qt.ApplicationActive:
+            return
+        if self.upkeep is None:
             self.heard()
+            return
+        self.upkeep.ask(self, {'kind': 'watch', 'project': self.project, 'behind': self.behind() if self.behind else None})
+
+    def apply(self, answer):
+        """The upkeep thread's answer, on the window's thread: the paths not watched yet are added (no walk), and a helper's Push light is drawn from the read."""
+        self.watch(answer['wanted'])
+        if answer['found'] is not None:
+            self.behind_read.emit(answer['found'])

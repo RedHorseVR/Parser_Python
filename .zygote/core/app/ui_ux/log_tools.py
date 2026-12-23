@@ -8,9 +8,11 @@ The owner of a log (the Project log page, the main window for the Zygote log) an
 import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject
+import win_repair
+
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QMessageBox, QPushButton, QSpinBox
+from PySide6.QtWidgets import QCheckBox, QMenu, QDialog, QDialogButtonBox, QFormLayout, QMessageBox, QPushButton, QSpinBox
 
 from functional import core
 from functional.log_window import STATE_KEY, LogWindow
@@ -121,7 +123,7 @@ class ZygoteLogFile:
 
 class LogPicker(QDialog):
     """Z 2.19.126.34: how much of the log: an hours box and a minutes box (counted back from the log's own last entry), or all of it. The last choice is kept per project
-    (.zygote\\user\\zygote.json, key log_window); the first time it is 0 hours 15 minutes. One dialog for Copy log and Send log, for both logs."""
+    (.zygote\\user\\zygote.json, key log_window); the first time it is 0 hours 20 minutes. One dialog for Copy log and Send log, for both logs."""
 
     def __init__(self, parent, first, what):
         super().__init__(parent)
@@ -177,13 +179,34 @@ class LogPicker(QDialog):
         return window
 
 
+class LogContext(QObject):
+    """Z 2.20.25.48 (Luis): the right-click menu of a log window: the usual items (Copy, Select all) and Clear log, which empties the WINDOW only (never a file; Refresh reads the files again)."""
+
+    def __init__(self, view, owner):
+        super().__init__(view)
+        self.view, self.owner = view, owner
+        view.setContextMenuPolicy(Qt.CustomContextMenu)
+        view.customContextMenuRequested.connect(self.show_menu)
+
+    def show_menu(self, point):
+        menu = self.view.createStandardContextMenu()
+        menu.addSeparator()
+        menu.addAction('Clear log').triggered.connect(self.clear)
+        menu.exec(self.view.mapToGlobal(point))
+
+    def clear(self):
+        self.view.clear()
+        self.owner.log_say('Log window cleared (the files are untouched; Refresh reads them again).')
+
+
 class LogButtons(QObject):
     """The buttons of a log's bar, one set for both logs. `owner` answers log_text(), log_folder(), log_refresh(), log_file_name(), log_say(text), log_attach(name, text),
     log_open(folder) and log_ask_delete(count, names)."""
 
-    def __init__(self, row, owner):
+    def __init__(self, row, owner, crash=False):
         super().__init__(row)
         self.owner = owner
+        self.crash_button = None
         self.send_button = QPushButton('Send log')
         self.send_button.setToolTip('Sends the log to your chatbot as an attached file (the same text Copy log copies).')
         self.copy_button = QPushButton('Copy log')
@@ -198,6 +221,11 @@ class LogButtons(QObject):
         row.add_gap()
         for button in (self.copy_button, self.refresh_button, self.open_button):
             row.add_button(button)
+        if crash:                                           # Z 2.20.25.48 (Luis): ONE button for the crash log, on the Project log bar
+            self.crash_button = QPushButton('Copy crash log')
+            self.crash_button.setToolTip('Copy the crash log of this project (its .zygote\\logs\\crash.log): the picker asks how much.')
+            self.crash_button.clicked.connect(self.copy_crash_log)
+            row.add_button(self.crash_button)
         row.add_gap()
         row.add_button(self.delete_button)
         self.send_button.clicked.connect(self.send_log)
@@ -237,6 +265,20 @@ class LogButtons(QObject):
         QGuiApplication.clipboard().setText(text)
         self.owner.log_say(f'{self.owner.log_file_name()} copied: {window.describe()} ({kept} of {total} lines).')
 
+    def copy_crash_log(self):
+        """Z 2.20.25.48 (Luis): the same picker as Copy log (20 minutes the first time), over the text of the crash log file; the answer is said in the log."""
+        text = self.owner.log_crash_text()
+        if not text.strip():
+            self.owner.log_say('There is no crash log text to copy (no crash.log in the logs folder, or it is empty).')
+            return
+        window = self.owner.log_pick('Copy crash log')
+        if window is None:
+            self.owner.log_say('Copy crash log cancelled: nothing was done.')
+            return
+        kept, total = window.counts(text)
+        QGuiApplication.clipboard().setText(window.cut(text))
+        self.owner.log_say(f'crash.log copied: {window.describe()} ({kept} of {total} lines).')
+
     def send_log(self):
         """The chosen part of the text goes to the chat as ONE attached file (its name is the owner's: zygote.log.txt or project.log.txt)."""
         found = self.chosen_text('Send log')
@@ -265,16 +307,23 @@ class LogButtons(QObject):
         if not self.owner.log_ask_delete(len(found), [path.name for path in found]):
             self.owner.log_say('Delete logs cancelled: nothing was deleted.')
             return
-        failed = []
+        failed, emptied, deleted = [], [], 0
         for path in found:
             try:
-                path.unlink()
+                result = win_repair.empty_first(path)          # Z 2.20.25.44 (Luis): empty it first, then delete; a file in use stays, empty: as good as none
             except OSError as error:
                 failed.append(f'{path.name} ({error})')
+                continue
+            if result == 'deleted':
+                deleted += 1
+            else:
+                emptied.append(path.name)
         self.owner.log_refresh()
+        if emptied:
+            self.owner.log_say('Emptied (in use, so it stays as an empty file, the same as none): ' + ', '.join(emptied))
         if failed:
-            self.owner.log_say('ERROR: these log files could not be deleted: ' + ', '.join(failed))
-        self.owner.log_say(f'Deleted {len(found) - len(failed)} log file(s).')
+            self.owner.log_say('ERROR: these log files could not even be emptied: ' + ', '.join(failed))
+        self.owner.log_say(f'Deleted {deleted} log file(s), emptied {len(emptied)}.')
 
     @staticmethod
     def ask_delete(parent, count, names):

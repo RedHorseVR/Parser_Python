@@ -1,6 +1,6 @@
 {
   "started_with": "Z_2.17.2",
-  "last_upgraded_to": "Z_2.20.25.41",
+  "last_upgraded_to": "Z_2.20.25.102",
   "events": [
     {
       "when": "2026-11-21T13:46:08-06:00",
@@ -668,9 +668,101 @@
       "what": "Opened with Zygote Z_2.20.25.9 (before: Z_2.20.25.8; forward)"
     },
     {
-      "when": "2026-12-16T11:58:39-06:00",
-      "zygote": "Z_2.20.25.41",
-      "what": "Opened with Zygote Z_2.20.25.41 (before: Z_2.20.25.9; forward)"
+      "when": "2026-12-14T15:23:55-06:00",
+      "zygote": "Z_2.20.25.15",
+      "what": "Opened with Zygote Z_2.20.25.15 (before: Z_2.20.25.9; forward)"
+    },
+    {
+      "when": "2026-12-14T20:16:02-06:00",
+      "zygote": "Z_2.20.25.17",
+      "what": "Opened with Zygote Z_2.20.25.17 (before: Z_2.20.25.15; forward)"
+    },
+    {
+      "when": "2026-12-14T20:23:22-06:00",
+      "zygote": "Z_2.20.25.18",
+      "what": "Opened with Zygote Z_2.20.25.18 (before: Z_2.20.25.17; forward)"
+    },
+    {
+      "when": "2026-12-14T21:00:14-06:00",
+      "zygote": "Z_2.20.25.20",
+      "what": "Opened with Zygote Z_2.20.25.20 (before: Z_2.20.25.18; forward)"
+    },
+    {
+      "when": "2026-12-15T00:56:48-06:00",
+      "zygote": "Z_2.20.25.22",
+      "what": "Opened with Zygote Z_2.20.25.22 (before: Z_2.20.25.20; forward)"
+    },
+    {
+      "when": "2026-12-15T13:58:19-06:00",
+      "zygote": "Z_2.20.25.23",
+      "what": "Opened with Zygote Z_2.20.25.23 (before: Z_2.20.25.22; forward)"
+    },
+    {
+      "when": "2026-12-16T14:06:19-06:00",
+      "zygote": "Z_2.20.25.43",
+      "what": "Opened with Zygote Z_2.20.25.43 (before: Z_2.20.25.23; forward)"
+    },
+    {
+      "when": "2026-12-16T15:09:58-06:00",
+      "zygote": "Z_2.20.25.45",
+      "what": "Opened with Zygote Z_2.20.25.45 (before: Z_2.20.25.43; forward)"
+    },
+    {
+      "when": "2026-12-21T17:55:26-06:00",
+      "zygote": "Z_2.20.25.75",
+      "what": "Opened with Zygote Z_2.20.25.75 (before: Z_2.20.25.45; forward)"
+    },
+    {
+      "when": "2026-12-21T20:56:50-06:00",
+      "zygote": "Z_2.20.25.75",
+      "what": "Installed PARSER_PYTHON_0.10.2_WOLI.zip: PARSER_PYTHON_0.10.1 -> PARSER_PYTHON_0.10.2",
+      "drop": {
+        "zip": "PARSER_PYTHON_0.10.2_WOLI.zip",
+        "before": "PARSER_PYTHON_0.10.1",
+        "after": "PARSER_PYTHON_0.10.2",
+        "changed": [
+          ".zygote/VERSION.txt",
+          "START_HERE.md",
+          "app/ProjectEnv.py",
+          "app/parse_Python.py",
+          "app_tree/tests/test_parser.py",
+          "app_tree/bat/COMMIT.bat",
+          "app_tree/notes/DOCTRINE.md",
+          "app_tree/notes/RELEASE_NOTES_PARSER_PYTHON_0.10.2.md"
+        ],
+        "kept": [],
+        "overridden": []
+      }
+    },
+    {
+      "when": "2026-12-21T20:58:21-06:00",
+      "zygote": "Z_2.20.25.77",
+      "what": "Opened with Zygote Z_2.20.25.77 (before: Z_2.20.25.75; forward)"
+    },
+    {
+      "when": "2026-12-21T21:05:34-06:00",
+      "zygote": "Z_2.20.25.78",
+      "what": "Opened with Zygote Z_2.20.25.78 (before: Z_2.20.25.77; forward)"
+    },
+    {
+      "when": "2026-12-21T23:55:12-06:00",
+      "zygote": "Z_2.20.25.82",
+      "what": "Opened with Zygote Z_2.20.25.82 (before: Z_2.20.25.78; forward)"
+    },
+    {
+      "when": "2026-12-22T19:41:27-06:00",
+      "zygote": "Z_2.20.25.100",
+      "what": "Opened with Zygote Z_2.20.25.100 (before: Z_2.20.25.82; forward)"
+    },
+    {
+      "when": "2026-12-22T20:35:23-06:00",
+      "zygote": "Z_2.20.25.101",
+      "what": "Opened with Zygote Z_2.20.25.101 (before: Z_2.20.25.100; forward)"
+    },
+    {
+      "when": "2026-12-22T20:37:41-06:00",
+      "zygote": "Z_2.20.25.102",
+      "what": "Opened with Zygote Z_2.20.25.102 (before: Z_2.20.25.101; forward)"
     }
   ]
 }

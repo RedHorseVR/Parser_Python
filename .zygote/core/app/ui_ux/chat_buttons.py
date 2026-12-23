@@ -183,8 +183,11 @@ class ChatButtons:
         it is then not cold, and the newest card's version against the project's decides grey or yellow. No record and no card: cold. The event log speaks only when the page shows no card."""
         if self.pass_found is not None:
             return self.pass_found                                    # Z 2.20.25.20: inside ONE show_push the answer is read from the disk once (it was read about eight times: 1.2 s on a big project)
+        return self.behind_from(core.chat_behind(self.panel.project, self.panel.helper, self.panel.page_address()))
+
+    def behind_from(self, found):
+        """Z 2.20.25.74: `found` (core.chat_behind's answer, read from the disk by whoever asked: this panel, or the upkeep thread) turned into the answer of behind(): the page's own ZIP cards speak when the record is cold."""
         panel = self.panel
-        found = core.chat_behind(panel.project, panel.helper, panel.page_address())
         if found['cold'] and (panel.page_cards or panel.journal_versions):
             return core.behind_from_cards(panel.project, panel.page_cards or panel.journal_versions)
         return found
@@ -255,11 +258,12 @@ class ChatButtons:
 
     pass_found = None                                          # Z 2.20.25.20: the answer of behind() for the show_push that is running (None outside one: nothing is ever kept between two passes)
 
-    def show_push(self):
-        """The ONE reading of how far behind the chat is is made for the whole pass and dropped when it ends (never kept: the next pass reads the disk again)."""
+    def show_push(self, found=None):
+        """The ONE reading of how far behind the chat is is made for the whole pass and dropped when it ends (never kept: the next pass reads the disk again).
+        Z 2.20.25.74: `found` is that reading when the upkeep thread already made it (the pass then reads nothing)."""
         if self.pass_found is not None:
             return self.push_shown()
-        self.pass_found = self.behind()
+        self.pass_found = self.behind() if found is None else self.behind_from(found)
         try:
             return self.push_shown()
         finally:
@@ -431,6 +435,9 @@ class ChatButtons:
         if not automatic and panel.passed is not None and panel.passed['kind'] == 'cancel':          # Z 2.19.126.16: a press of Pull finds a CANCELLED posting again (a Reset's stays passed: only a newer posting counts)
             panel.passed = None
             self.show_pull()
+        if not automatic and not panel.helper and panel.waiting is None and self.project_changes_unpushed() and not panel.ask_pending(panel.unpushed_words()):          # Z 2.20.25.58 (Luis): ANY press on Pull (lit or grey) with changes not pushed lists them and asks; Continue goes on, nothing is silent
+            panel.say('Pull cancelled: the project has changes the chatbot does not have yet.')
+            return
         if not automatic and panel.waiting is None and not panel.card_is_newer() and not self.base_missing() and not panel.ask_grey('pull'):          # Z 2.19.125.1: a grey press asks once; a yellow press has no guard
             return
         panel.pull_zip(automatic)

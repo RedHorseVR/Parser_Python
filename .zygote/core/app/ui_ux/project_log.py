@@ -11,7 +11,8 @@ from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
 
-from ui_ux.log_tools import COLORS, LINE, MAX_BYTES, LogButtons, LogFolder, LogPicker
+import crashlog
+from ui_ux.log_tools import COLORS, LINE, MAX_BYTES, LogButtons, LogContext, LogFolder, LogPicker
 from ui_ux.tool_row import ToolRow
 
 BACKGROUND = '#000000'
@@ -26,7 +27,7 @@ class ProjectLogPage(QWidget):
         super().__init__()
         self.project = None
         self.bar = ToolRow().charcoal()                         # the owner puts the bar in the row under the tab names
-        self.buttons = LogButtons(self.bar, self)
+        self.buttons = LogButtons(self.bar, self, crash=True)
         self.copy_button, self.refresh_button = self.buttons.copy_button, self.buttons.refresh_button
         self.send_button, self.open_button, self.delete_button = self.buttons.send_button, self.buttons.open_button, self.buttons.delete_button
         self.bar.add_stretch()
@@ -37,6 +38,7 @@ class ProjectLogPage(QWidget):
         self.view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.view.setFont(QFont('Consolas', 10))
         self.view.setStyleSheet(f'QPlainTextEdit {{ background: {BACKGROUND}; color: {COLORS[0]}; }}')
+        LogContext(self.view, self)                              # Z 2.20.25.48: right-click > Clear log
         layout.addWidget(self.view)
         self.following = True                        # at the end: new lines keep the view at the end; scrolling up stops it, scrolling to the end again starts it
         scrollbar = self.view.verticalScrollBar()
@@ -52,6 +54,12 @@ class ProjectLogPage(QWidget):
 
     def log_refresh(self):
         self.refresh()
+
+    def log_crash_text(self):
+        """The text of this project's crash log file (its last MAX_BYTES), '' when there is none."""
+        folder = self.logs_folder()
+        path = None if folder is None else Path(folder) / crashlog.CRASH.name
+        return LogFolder.read_tail(path) if path is not None and path.is_file() else ''
 
     def log_file_name(self):
         return 'project.log.txt'

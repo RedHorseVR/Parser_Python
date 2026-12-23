@@ -1,0 +1,26 @@
+COMMANDS the chatbot may use. This is the ONE list: the Pull finder reads the words and the patterns, the chatbot is given the instructions. Zygote stamps it into every project's .zygote folder with each core update (read-only there). Change it only in Zygote's own project: the stock copy is app/data/COMMANDS.txt.
+
+COMMAND: PULL REQUEST
+DOES: a ZIP comes with this message; Zygote takes that ZIP and lights Pull for it
+CARD: zip
+PARAMETER: a ZIP download card in the SAME message, right after the words
+PATTERN: {name}{join}{version}
+WEAK PATTERN: {any}{join}{version}
+INSTRUCTIONS FOR THE CHATBOT:
+    Write PULL REQUEST in capital letters on a line of its own.
+    Right after it, in the same message, give the ZIP as a download.
+    Name the ZIP like the ZIP I sent you: the same first letter as line one of VERSION.txt, an underscore, then the version raised by one (V_0.1.2 comes back as V_0.1.3), then the four letters I sent you if any.
+    Put the same project name on line two of VERSION.txt inside the ZIP.
+    Then say what the user does next (press Pull).
+    If the name is wrong the user can still press the download on the card by hand: Zygote checks the file when it arrives.
+
+COMMAND: HANDOFF
+DOES: a file for ANOTHER Zygote project comes with this message, its file name starting with HANDOFF; Zygote offers it on the HANDOFF button
+CARD: handoff
+PARAMETER: a file download card in the SAME message, right after the words
+PATTERN: HANDOFF
+WEAK PATTERN: (none)
+INSTRUCTIONS FOR THE CHATBOT:
+    Write HANDOFF in capital letters on a line of its own.
+    Right after it, in the same message, give the file as a download; its file name starts with HANDOFF.
+    The first line inside the file is: FROM <your project> FOR <the project that gets it>.

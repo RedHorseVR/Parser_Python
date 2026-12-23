@@ -7,6 +7,8 @@ FREE: dragging the chat window (or Zygote) near the other one's outer edge (the 
 where the chat window would land; the window itself is not moved or resized during the drag. The release decides: edge in range = docked, else stays free.
 No timer anywhere: the release is the mouse-button-up event (also the one of the title bar), or the first mouse event that comes with no button held, or a move that
 happens with no button held at all."""
+import time
+
 from PySide6.QtCore import QEvent, QObject, QRect, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
@@ -54,6 +56,7 @@ class WindowSnap:
         self.main = main
         self.side = None                                     # None = free, else the docked side
         self.pending = False                                 # a drag is going on and the release has not come yet
+        self.slow_told = False                               # the slow move of this drag was said (once)
         self.fitting = False                                 # True while this class moves or resizes a window itself (those events are not the person's)
         self.mirroring = False                               # True while a minimize / restore is passed on to the other window
         self.on_change = None                                # called (no arguments) when the docked / free state changes
@@ -174,13 +177,21 @@ class WindowSnap:
         """Zygote moved or was resized. Docked: the chat window goes along at once. Free: ghost when Zygote comes near, the release decides."""
         if self.fitting or not self.usable():
             return
+        started = time.perf_counter()
         if self.side:
             self.fit(self.side)
         else:
             self.dragging()
+        took = time.perf_counter() - started
+        if took > 0.05 and not self.slow_told:               # Z 2.20.25.76 (Luis, jumpy drag): one move that took over 50 ms is named once per drag (the clock is only read before and after)
+            self.slow_told = True
+            say = getattr(self.main, 'say', None)
+            if say is not None:
+                say(f'MOVE: carrying the chat window took {took:.2f} s for one move of the window (a jumpy drag).')
 
     def release(self):
         """The button went up (or the place was set without one): in range the chat window docks, out of range it stays where it was put."""
+        self.slow_told = False
         self.watch(False)
         self.ghost.hide()
         if not self.usable():

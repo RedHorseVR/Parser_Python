@@ -121,6 +121,7 @@ class McpHandler(BaseHTTPRequestHandler):
             self.server.owner.note(f'MCP: an attach was refused: {error}')
             self.reply(409, {'error': str(error)})
             return
+        self.server.owner.note(f'MCP: the window of project {remote.project} attached.')                   # Z 2.20.25.64: the MCP Portal's window lists who is attached
         self.send_response(200)
         self.send_header('Content-Type', 'application/x-ndjson')
         self.send_header('Connection', 'close')
@@ -171,6 +172,10 @@ class McpHandler(BaseHTTPRequestHandler):
             return self.reply(403, {'error': 'Only a program on this computer may call the Zygote bridge.'})
         if self.path.split('?')[0] != PATH:
             return self.reply(404, {'error': f'The bridge answers at {PATH}.'})
+        if self.came_through_tunnel():
+            contacted = getattr(self.server.owner, 'contacted', None)         # Z 2.20.25.65: the portal marks "the chat reached us"
+            if contacted is not None:
+                contacted()
         try:
             size = int(self.headers.get('Content-Length') or 0)
             if not 0 < size <= MAX_BODY:

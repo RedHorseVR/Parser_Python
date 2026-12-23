@@ -17,6 +17,8 @@ from functional import core
 
 NAME = 'LAST_SENT.zip'
 PENDING = 'LAST_SENT_PENDING.zip'
+CORE_NAME = 'LAST_CORE.zip'                      # Z 2.20.25.99 (Luis, DOCTRINE: never rebuild when you don't have to): the core ZIP of the last CORE-ONLY send, kept as it was sent; LAST_SENT.zip is left untouched
+CORE_PENDING = 'LAST_CORE_PENDING.zip'
 OLD_NAME = 'SENT.zip'                            # before Z 2.19.126.34 (helpers only): moved once to LAST_SENT.zip by migrate_old
 KEY = 'last_sent'                                # in the computer's own record (.zygote\user\zygote.json): {chat id: {sha256, version, core, when}}
 TRIES = 3                                        # the copy is attempted this many times in ONE press (no pause between them)
@@ -40,6 +42,10 @@ class LastSent:
         self.folder = core.record_folder(project, helper)          # Z 2.19.126.42: .zygote/zip/<chat id>, protected; never under downloads
         self.path = self.folder / NAME
         self.pending = self.folder / PENDING
+        self.core_path = self.folder / CORE_NAME
+        self.core_pending = self.folder / CORE_PENDING
+        self.core_expected = None                # the checksum of the proven pending CORE copy (a core-only send in progress)
+        self.core_staged = None                  # the core version of that pending copy
         self.expected = None                     # the checksum of the proven pending copy (memory: the send in progress)
         self.want = None                         # the checksum of the original a plain send copies
 
@@ -74,7 +80,11 @@ class LastSent:
             return None
 
     def core_version(self):
-        """The Zygote core this chat holds: the first line of .zygote\\core\\VERSION.txt of the saved ZIP (None: no copy, or the ZIP carries no core)."""
+        """The Zygote core this chat holds. After a CORE-ONLY send: the version of LAST_CORE.zip, the core ZIP that was sent (Z 2.20.25.99: the project ZIP is not rebuilt for it). Otherwise the first line of .zygote\\core\\VERSION.txt
+        of the saved ZIP (None: no copy, or the ZIP carries no core)."""
+        sent = self.record().get('core_sent')
+        if isinstance(sent, dict) and sent.get('version') and self.core_path.is_file():
+            return sent['version']
         return self.member_line(CORE_VERSION)
 
     # ---- the record (data) --------------------------------------------------------------------------------------------------
@@ -111,17 +121,48 @@ class LastSent:
         original = Path(original)
         if not original.is_file():
             raise core.ZygoteError(f'The ZIP to send is not there: {original}.')
+        self.core_expected = self.core_staged = None
         self.want = sha256_of(original)
         return self.attempts(self.make_copy, self.check_copy, original)
 
     def stage_core(self, core_zip):
-        """Z 2.19.126.35, Push CORE: what the chat will hold after a core-only send is its LAST_SENT.zip with ONLY the core folder (.zygote/core) replaced by the one in `core_zip`; every other member is
-        the old copy's, byte for byte. That derived ZIP is proven and kept as pending, like any send. Needs the old copy (without it there is no base to derive from: raises)."""
+        """Z 2.19.126.35, Push CORE; changed Z 2.20.25.99 (Luis, DOCTRINE: never rebuild when you don't have to). A core-only send changes ONLY the core, so only the core ZIP is kept: a proven copy of it (checksum equal,
+        opens as a ZIP) beside LAST_SENT.zip, which is not read, rebuilt or compared. It becomes LAST_CORE.zip when the send is confirmed (promote). Needs the old copy to exist (a chat that was never sent a
+        project has no base: loud). Returns the checksum."""
         core_zip = Path(core_zip)
         if not core_zip.is_file():
             raise core.ZygoteError(f'The core ZIP to send is not there: {core_zip}.')
-        self.check()                                                          # raises when there is no old copy, or it is not the file that was saved
-        return self.attempts(self.make_derived, self.check_derived, core_zip)
+        if not self.present():
+            raise core.ZygoteError(f'There is no {NAME} for this chat ({self.folder}): a core-only send has no base to follow. Press Pull, then Push ZIP once.')
+        self.expected = None
+        self.core_expected = None
+        self.core_staged = None
+        want = sha256_of(core_zip)
+        problem = ''
+        for _attempt in range(TRIES):
+            try:
+                core.fix_folder_case(self.folder)
+                self.folder.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(core_zip, self.core_pending)
+                with zipfile.ZipFile(self.core_pending) as zf:
+                    if zf.testzip() is not None:
+                        problem = 'the copy of the core ZIP does not open as a ZIP'
+                        continue
+                    names = zf.namelist()
+                    stray = next((name for name in names if not name.endswith('/') and not name.replace('\\', '/').startswith(CORE_FOLDER + '/')), None)
+                    if stray is not None:
+                        self.core_pending.unlink(missing_ok=True)
+                        raise core.ZygoteError(f'The core ZIP holds {stray}, which is not in the core folder: nothing is sent.')
+                    first = zf.read(CORE_VERSION).decode('utf-8', errors='replace').strip().splitlines() if CORE_VERSION in names else []
+                if sha256_of(self.core_pending) != want:
+                    problem = 'the copy of the core ZIP is not the same as the original (checksums differ)'
+                    continue
+                self.core_expected, self.core_staged = want, (first[0].strip() if first else None)
+                return want
+            except (OSError, zipfile.BadZipFile) as error:
+                problem = str(error)
+        self.core_pending.unlink(missing_ok=True)
+        raise core.ZygoteError(f'The core ZIP was NOT sent: a proven copy of it could not be saved in {self.folder} ({problem}) after {TRIES} tries. Nothing was changed.')
 
     def attempts(self, make, verify, source):
         """The ONE gate of both sends: `make(source)` writes the pending copy, `verify(source)` returns '' when it is proven or the reason it is not. TRIES attempts in this press, no waiting."""
@@ -152,39 +193,12 @@ class LastSent:
                 return 'the copy does not open as a ZIP'
         return ''
 
-    def core_prefix(self):
-        """The folder the saved ZIP carries everything inside ('' when it has none), so the core folder is found the same way in the old copy and in the derived one."""
-        return core.inspect_zip(self.path)['strip']
-
-    def make_derived(self, core_zip):
-        prefix = self.core_prefix() + CORE_FOLDER + '/'
-        with zipfile.ZipFile(self.path) as old, zipfile.ZipFile(core_zip) as fresh, zipfile.ZipFile(self.pending, 'w', zipfile.ZIP_DEFLATED) as target:
-            for info in old.infolist():
-                if not info.filename.replace('\\', '/').startswith(prefix):
-                    target.writestr(info, old.read(info.filename))                        # a project file of the old copy: untouched
-            for info in fresh.infolist():
-                if info.is_dir():
-                    continue
-                if not info.filename.startswith(CORE_FOLDER + '/'):
-                    raise core.ZygoteError(f'The core ZIP holds {info.filename}, which is not in the core folder: nothing is sent.')
-                target.writestr(self.core_prefix() + info.filename, fresh.read(info.filename))
-
-    def check_derived(self, core_zip):
-        prefix = self.core_prefix() + CORE_FOLDER + '/'
-        with zipfile.ZipFile(self.path) as old, zipfile.ZipFile(core_zip) as fresh, zipfile.ZipFile(self.pending) as derived:
-            if derived.testzip() is not None:
-                return 'the derived copy does not open as a ZIP'
-            kept = {info.filename: old.read(info.filename) for info in old.infolist() if not info.filename.replace('\\', '/').startswith(prefix) and not info.is_dir()}
-            added = {self.core_prefix() + info.filename: fresh.read(info.filename) for info in fresh.infolist() if not info.is_dir()}
-            expected = dict(kept, **added)
-            found = {info.filename: derived.read(info.filename) for info in derived.infolist() if not info.is_dir()}
-            if found != expected:
-                return 'the derived copy is not the old copy with only the core replaced'
-        return ''
-
     def promote(self):
-        """The send is confirmed: the pending copy becomes the base. Returns the version it holds. A pending copy that is gone or changed is loud, and the old base (now a lie: the chat holds
-        the new ZIP) is removed so nothing merges against it."""
+        """The send is confirmed. A full send: the pending copy becomes the base (and a core copy kept from an earlier core-only send is gone: the new base carries the core). A core-only send (Z 2.20.25.99): the
+        pending CORE copy becomes LAST_CORE.zip and the record says which core the chat holds; LAST_SENT.zip is not touched. A pending copy that is gone or changed is loud, and the old base (now a lie: the
+        chat holds the new ZIP) is removed so nothing merges against it."""
+        if self.core_expected is not None:
+            return self.promote_core()
         problem = ''
         if not self.pending.is_file():
             problem = 'the pending copy is gone'
@@ -194,16 +208,43 @@ class LastSent:
             self.discard()
             raise core.ZygoteError(f'The ZIP was sent, but {NAME} could not be made ({problem}). The old copy was removed so it is not used as a base: press Pull, then Push ZIP once.')
         core.replace_with_retry(self.pending, self.path)
+        self.core_path.unlink(missing_ok=True)                                 # the new base carries its own core
         self.write_record(self.expected)
         self.expected = None
+        return self.version()
+
+    def promote_core(self):
+        """The confirmed core-only send: LAST_CORE.zip is the proven core copy; the record names its checksum and core version. The project part of LAST_SENT.zip is left as it is."""
+        problem = ''
+        if not self.core_pending.is_file():
+            problem = 'the pending core copy is gone'
+        elif sha256_of(self.core_pending) != self.core_expected:
+            problem = 'the pending core copy is not the one that was proven'
+        if problem:
+            self.discard()
+            raise core.ZygoteError(f'The core ZIP was sent, but {CORE_NAME} could not be made ({problem}). The old copy was removed so it is not used as a base: press Pull, then Push ZIP once.')
+        core.replace_with_retry(self.core_pending, self.core_path)
+        state = core.load_state(self.project)
+        every = dict(state.get(KEY) or {})
+        one = dict(every.get(self.chat_id) or {})
+        one['core_sent'] = {'sha256': self.core_expected, 'version': self.core_staged}
+        one['core'] = self.core_staged
+        one['when'] = core.now().isoformat(timespec='seconds')
+        every[self.chat_id] = one
+        state[KEY] = every
+        core.save_state(self.project, state)
+        self.core_expected = self.core_staged = None
         return self.version()
 
     def discard(self):
         """The base and the pending copy are gone (a Reset, a failed promotion)."""
         self.pending.unlink(missing_ok=True)
         self.path.unlink(missing_ok=True)
+        self.core_pending.unlink(missing_ok=True)
+        self.core_path.unlink(missing_ok=True)
         self.forget_record()
         self.expected = None
+        self.core_expected = self.core_staged = None
 
     # ---- the one-time move of the old name --------------------------------------------------------------------------------------
     @classmethod

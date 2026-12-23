@@ -65,6 +65,11 @@ class McpRouter:
             entry[1], entry[2] = words, True
             entry[0].set()
 
+    def names(self):
+        """The project names of the attached windows, in order (the MCP Portal's window lists them)."""
+        with self.lock:
+            return sorted(one.project for one in self.remotes.values())
+
     def known(self, project):
         """True when the owner's project or an attached window holds this name."""
         with self.lock:

@@ -7,7 +7,7 @@ import re
 
 STAMP = re.compile(r'(?:(\d{4})-(\d{2})-(\d{2})[ T])?(\d{2}):(\d{2}):(\d{2})')
 DAY = 86400
-DEFAULT = {'hours': 0, 'minutes': 15, 'all': False}          # the first choice, until the person picks another (kept per project afterwards)
+DEFAULT = {'hours': 0, 'minutes': 20, 'all': False}          # the first choice, until the person picks another (kept per project afterwards)
 STATE_KEY = 'log_window'                                    # in the project's .zygote/user/zygote.json
 
 
@@ -39,7 +39,7 @@ class LogWindow:
     @staticmethod
     def stamp_of(line):
         """(seconds in the day, absolute seconds or None when the line has no date) of a line that starts with a time; a '=' header line may carry it inside. None when it has none."""
-        match = STAMP.match(line) or (STAMP.search(line) if line.startswith('=') else None)
+        match = STAMP.match(line) or (STAMP.search(line) if line.startswith(('=', '---')) else None)
         if match is None:
             return None
         year, month, day, hour, minute, second = match.groups()

@@ -9,12 +9,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pathsetup
 from functional.core import ZygoteError
 
 FILE_MANAGERS = {'windows': 'explorer.exe', 'mac': 'open', 'linux': 'xdg-open'}             # the program that shows a folder, per system
 CLI_PROGRAMS = {'cmd': 'cmd.exe', 'powershell': 'powershell.exe'}                           # command windows (Windows only for now; another system says so loudly)
 ERROR_CANCELLED_CODE = 5                                                                    # what ShellExecute answers when the person presses No in the Windows permission window
 SETUP_FILES = {'windows': 'setup.bat', 'mac': 'setup.command', 'linux': 'setup.sh'}              # the setup file of a deploy folder, per system
+PROJECT_SETUP_FILES = {'windows': 'Win11_setup.bat', 'mac': 'MacOS_setup.command', 'linux': 'Linux_setup.sh'}      # Z 2.20.25.47: the script of the project's root setup folder, per system
 LABEL = 'Open in OS'                                                                        # the menu item of the workbench (files and folders)
 
 
@@ -42,6 +44,14 @@ def file_manager_label():
 def setup_file_name():
     """The setup file of this system at the top of a deploy folder."""
     return SETUP_FILES[system_kind()]
+
+
+def project_setup_script(project):
+    """Z 2.20.25.47 (Luis): the script of this system in the project's root setup folder (the rocket). Loud when it is not there."""
+    path = Path(project) / 'setup' / PROJECT_SETUP_FILES[system_kind()]
+    if not path.is_file():
+        raise ZygoteError(f'{path} is not there: this project has no setup script for this system. Update the core, then try again.')
+    return path
 
 
 def open_folder(folder):
@@ -104,7 +114,13 @@ def open_cli(kind, folder, admin=False):
         if code <= 32:
             raise ZygoteError(f'{program} was not started as administrator (Windows code {code}).')
     else:
-        subprocess.Popen([program], cwd=str(folder), creationflags=subprocess.CREATE_NEW_CONSOLE)
+        fresh = pathsetup.fresh_path()                                  # Z 2.20.25.82 (Luis): the prompt gets the PATH a new terminal would get now (after Add to path it works without restarting Zygote)
+        extra = {}
+        if fresh:
+            environment = dict(os.environ)
+            environment['PATH'] = fresh
+            extra['env'] = environment
+        subprocess.Popen([program], cwd=str(folder), creationflags=subprocess.CREATE_NEW_CONSOLE, **extra)
     return True
 
 
@@ -123,3 +139,38 @@ def run_script(script):
         subprocess.Popen(['open', str(script)])
     else:
         raise ZygoteError(f'Zygote cannot start {script.name} on this system yet (no terminal is chosen). Run it yourself from {script.parent}.')
+
+
+def add_to_path(folder):
+    """Z 2.20.25.82 (Luis): put `folder` on the user's PATH (the one the command windows read each time they open). Started only by the menu press, after the person said yes. Windows: the user's Environment key.
+    Linux and Mac: loud, nothing changed (they are asked before they are built). Returns True when added, False when it was already on the PATH."""
+    if system_kind() != 'windows':
+        raise ZygoteError('Add to path is built for Windows only so far. Linux and Mac are asked before they are built; nothing was changed.')
+    if not folder or not Path(folder).is_dir():
+        raise ZygoteError(f'{folder} is not a folder: nothing was added to the PATH.')
+    return pathsetup.add_folder(folder)
+
+
+def plan_add_to_path(folder):
+    """Z 2.20.25.87 (Luis): what Add to path would do to the user PATH (the folder to add, the entries a cleaning takes out and why, the place of the backup). Reads, changes nothing. Windows only; loud elsewhere."""
+    if system_kind() != 'windows':
+        raise ZygoteError('Add to path is built for Windows only so far. Linux and Mac are asked before they are built; nothing was changed.')
+    if not folder or not Path(folder).is_dir():
+        raise ZygoteError(f'{folder} is not a folder: nothing was added to the PATH.')
+    return pathsetup.plan_add(folder)
+
+
+def apply_add_to_path(plan):
+    """Z 2.20.25.87: writes the plan after the person said yes: backup first, then the cleaned PATH, then the registry is read again. Returns the lines for the Log."""
+    if system_kind() != 'windows':
+        raise ZygoteError('Add to path is built for Windows only so far; nothing was changed.')
+    return pathsetup.apply_plan(plan)
+
+
+def set_user_variable(name, value):
+    """Z 2.20.25.88 (Luis): one environment variable of the project written into the USER environment (every program of this user sees it). Started only by the menu press, after the one question. Windows only; loud elsewhere."""
+    if system_kind() != 'windows':
+        raise ZygoteError('Add environment variable is built for Windows only so far. Linux and Mac are asked before they are built; nothing was changed.')
+    if not name or not value:
+        raise ZygoteError(f'{name or "The variable"} has no value on this computer: set it in Project settings first. Nothing was written.')
+    pathsetup.write_variable(name, value)

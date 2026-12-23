@@ -648,12 +648,31 @@ class MainRouteTests(unittest.TestCase):
         with open(self.path, "w") as handle:
             handle.write("def f(a):\n    return a\n")
 
-    def test_version_prints_the_version_file_first_line_and_parses_nothing(self):
+    def test_version_prints_three_lines_name_version_zygote_and_parses_nothing(self):
         code, out = printed(parse_Python.main, ["p", "--version"])
         with open(os.path.join(ROOT, ".zygote", "VERSION.txt"), encoding="utf-8") as handle:
-            first = handle.readline().strip()
+            version, name = handle.read().splitlines()[:2]
+        with open(os.path.join(ROOT, ".zygote", "core", "VERSION.txt"), encoding="utf-8") as handle:
+            core = handle.readline().strip()
         self.assertEqual(code, 0)
-        self.assertEqual(out.strip(), first)
+        self.assertEqual(out.splitlines(), [name, version, core])
+        self.assertEqual(name, "Parser_Python")
+
+    def test_version_lines_that_are_not_there_print_a_question_mark(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = os.path.join(folder, "none.txt")
+            with mock.patch.object(parse_Python, "VERSION_FILE", missing), mock.patch.object(parse_Python, "CORE_VERSION_FILE", missing):
+                code, out = printed(parse_Python.main, ["p", "--version"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines(), ["?", "?", "?"])
+
+    def test_version_with_a_file_or_another_switch_is_one_line_and_exit_2_before_the_environment(self):
+        with mock.patch.object(parse_Python.ProjectEnv, "route") as route:
+            for argv in (["p", "--version", "a.py"], ["p", "a.py", "--version"], ["p", "--version", "--open"]):
+                code, out = printed(parse_Python.main, argv)
+                self.assertEqual(code, 2, argv)
+                self.assertEqual(len(out.splitlines()), 1, argv)
+        route.assert_not_called()
 
     def test_a_file_name_goes_to_the_command_line_without_open(self):
         with mock.patch.object(parse_Python, "command_line", return_value=0) as line:
@@ -667,7 +686,7 @@ class MainRouteTests(unittest.TestCase):
                 line.assert_called_once_with("x.py", True, Combine.DEFAULT, screen=mock.ANY, chooser=mock.ANY)
 
     def test_no_input_says_so_shows_the_format_and_help_and_waits_for_enter(self):
-        for argv in (["p"], ["p", "--open"], ["p", "--no-panel", "x.py"], ["p", "a", "b"], ["p", "--open", "--open", "x.py"], ["p", "--version", "x.py"], ["p", "x.py", "--combine", "--combine"], ["p", "--combine", "set"]):
+        for argv in (["p"], ["p", "--open"], ["p", "--no-panel", "x.py"], ["p", "a", "b"], ["p", "--open", "--open", "x.py"], ["p", "x.py", "--combine", "--combine"], ["p", "--combine", "set"]):
             with self.subTest(argv):
                 with mock.patch("builtins.input", return_value="") as reader:
                     code, out = printed(parse_Python.main, argv)
@@ -1980,11 +1999,11 @@ class EnvLayoutTests(unittest.TestCase):
             self.assertIsNone(ProjectEnv.route(["a.py"], EnvDeclaration(["x"]), ScriptedAsker([])))
         run.assert_not_called()
 
-    def test_nothing_missing_and_no_environment_goes_on_as_it_is_without_asking(self):
-        asker = ScriptedAsker([])
+    def test_nothing_missing_and_no_environment_still_asks_to_build_one(self):
+        asker = ScriptedAsker([False])
         with mock.patch("ProjectEnv.interpreter", return_value=None), mock.patch("ProjectEnv.inside", return_value=False):
-            self.assertIsNone(ProjectEnv.route(["a.py"], EnvDeclaration([]), asker))
-        self.assertEqual(asker.asked, [])
+            self.assertIsNone(ProjectEnv.route(["a.py"], EnvDeclaration([]), asker, FakeEnvScreen(None)))
+        self.assertEqual(len(asker.asked), 1)
 
     def test_an_existing_environment_gets_the_run_and_its_exit_code_comes_back(self):
         with mock.patch("ProjectEnv.interpreter", return_value="/e/python"), mock.patch("ProjectEnv.inside", return_value=False):
@@ -2070,6 +2089,25 @@ class EnvInstallInTheAppTreeTests(unittest.TestCase):
         self.assertEqual(dialog.shown, 1)
         self.assertTrue(os.path.isfile(os.path.join(self.env, "INSTALLED_STUB.txt")))
 
+    def test_nothing_missing_and_no_environment_builds_one_and_runs_inside_it(self):
+        installer = FakeInstaller()
+        dialog = FakeDialog(True)
+        with mock.patch("ProjectEnv.subprocess.run", installer):
+            result, _ = printed(ProjectEnv.route, ["a.py"], EnvDeclaration([]), ScriptedAsker([]), dialog)
+        self.assertEqual(result, 0)
+        self.assertEqual(dialog.shown, 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.env, "INSTALLED_STUB.txt")))
+
+    def test_an_empty_requirements_file_builds_an_environment_with_nothing_in_it(self):
+        with open(self.requirements_path, "w", encoding="utf-8") as handle:
+            handle.write("# nothing is needed\n")
+        installer = FakeInstaller()
+        with mock.patch("ProjectEnv.subprocess.run", installer):
+            result, _ = printed(ProjectEnv.route, ["a.py"], EnvDeclaration([]), ScriptedAsker([]), FakeDialog(True))
+        self.assertEqual(result, 0)
+        self.assertEqual(installer.checked, [])
+        self.assertTrue(os.path.isfile(ProjectEnv.python_path(self.env)))
+
     def test_no_window_means_the_console_is_asked_and_the_install_goes_the_same_way(self):
         installer = FakeInstaller()
         asker = ScriptedAsker([True])
@@ -2122,6 +2160,23 @@ class EnvPanelCopyTests(unittest.TestCase):
         source = inspect.getsource(EnvPanel.Panel.build)
         self.assertIn('text="Copy"', source)
         self.assertIn("command=self.copy", source)
+
+
+PATCHES = []
+
+
+def new_screen():
+    """The stand-in window of every test that runs main: it answers NO, so no window opens and nothing is built (the first run asks to build app_tree/env even when nothing is missing)."""
+    return FakeEnvScreen("declined")
+
+
+def setUpModule():
+    PATCHES.append(mock.patch.object(EnvPanel, "Screen", new_screen))
+    PATCHES[0].start()
+
+
+def tearDownModule():
+    PATCHES.pop().stop()
 
 
 if __name__ == "__main__":

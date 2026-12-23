@@ -5,6 +5,7 @@ Only Windows has a way to do it without starting a process: the pycaw package (t
 Everywhere else `Muter` answers "not available" and the words are still sent: nothing is guessed and no process is started. A sound that was already muted
 before Pause is NEVER un-muted by Play: `mute()` remembers whether it was the one that muted it.
 """
+import gc
 import sys
 
 
@@ -77,11 +78,22 @@ class WindowsMuter(Muter):
             return False
         return True
 
+    def use_endpoint(self, action):
+        """Z 2.20.25.59 (Luis: the hard crash after Pause worked a few times): the cause is in the crash log: the access violation is in comtypes' __del__ -> Release, run by the garbage collector at a RANDOM moment
+        (once inside a ZIP read, once inside a json read) on COM objects Pause left lying around. Each Pause made two endpoints (is_muted, set_muted) and let them wait for the collector, so a device that had changed by then
+        was released late. Now ONE endpoint serves one use, and every COM object made for it is released right here, on this thread, the moment it is done: nothing is left for the collector to find later."""
+        endpoint = self.endpoint()
+        try:
+            return action(endpoint)
+        finally:
+            del endpoint
+            gc.collect()                                        # the COM wrappers (device, interface) go now, while the device they hold is certainly still there
+
     def is_muted(self):
-        return bool(self.endpoint().GetMute())
+        return self.use_endpoint(lambda endpoint: bool(endpoint.GetMute()))
 
     def set_muted(self, on):
-        self.endpoint().SetMute(1 if on else 0, None)
+        self.use_endpoint(lambda endpoint: endpoint.SetMute(1 if on else 0, None))
 
 
 class MuteHold:

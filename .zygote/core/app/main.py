@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSplashScreen
 from functional import core
 from ui_ux.instance import InstanceGuard
 from ui_ux.splash_hold import SplashHold
+from ui_ux.startup_eye import StartupEye
 from ui_ux.main_window import MainWindow
 from ui_ux.theme import Theme
 
@@ -42,7 +43,7 @@ class Splash(QSplashScreen):
         self.hold.begin()
 
     def show_notice(self, text):
-        """Z 2.19.120: a yellow banner on the splash (what was updated), kept until a click: it does not fade."""
+        """Z 2.19.120: a yellow banner on the splash (what was updated). Z 2.20.25.43 (Luis): it needs no click; it goes with the splash."""
         from PySide6.QtGui import QColor, QFont, QPainter
         pixmap = self.pixmap().copy()
         painter = QPainter(pixmap)
@@ -57,7 +58,6 @@ class Splash(QSplashScreen):
         painter.drawText(box, Qt.AlignCenter, text)
         painter.end()
         self.setPixmap(pixmap)
-        self.hold.keep()
 
     def release(self):
         """The working space is ready: the splash fades away once its hold is over."""
@@ -111,15 +111,13 @@ def show_window(window, splash):
     window.show()
     notice = getattr(window, 'core_notice', None)
     if notice:
-        splash.show_notice(notice)                                # what was updated: the splash stays until it is clicked
+        splash.show_notice(notice)                                # what was updated: shown on the splash, which goes by itself like any other (Z 2.20.25.43)
     splash.raise_()
     splash.clicked.connect(functools.partial(end_splash, window, splash, 'clicked'))
     if not window.still_loading():
         splash.release()
         return
     window.working_space_ready.connect(splash.release)
-    if notice:
-        return                                                    # the notice is read, then clicked away: no cap
     QTimer.singleShot(SPLASH_CAP_MS, functools.partial(end_splash, window, splash, f'{SPLASH_CAP_MS // 1000} s passed'))
 
 
@@ -186,6 +184,7 @@ def main(argv):
     parser.add_argument(core.COLOR_SWITCH, help='Z 2.19.126.7: the outer color of this window for this run only (nothing is saved)')
     parser.add_argument(core.TITLE_SWITCH, help='Z 2.19.126.7: the name in the title of this window for this run only (nothing is saved)')
     parser.add_argument(core.VERSION_SWITCH, help='Z 2.19.126.7: the version in the title of this window for this run only (nothing is saved)')
+    parser.add_argument(core.REASON_SWITCH, help='Z 2.20.25.51: why this start happened (a restart or a revert says so); crashlog already wrote it to crash.log')
     parser.add_argument(core.UPDATED_SWITCH, action='store_true', help='this start follows an update (the old Zygote passes it on; nothing is written to disk)')
     parser.add_argument(core.CHATBOT_SWITCH, action='store_true', help='the Chatbot window was open before the restart: it opens again (nothing is written to disk)')
     args = parser.parse_args(argv)
@@ -215,6 +214,7 @@ def main(argv):
     splash.show()
     app.processEvents()                                       # the splash is on the screen before the window is built
     window = MainWindow(Path.cwd())
+    eye = StartupEye(window)                                  # Z 2.20.25.71 (Luis): the Cylon eye stands over the window for the whole start, until the last step is done
     window.launch_panel = panel
     window.new_panel_first = args.new_project
     window.icon_drops = list(args.drops) if panel or not args.project else []
@@ -233,19 +233,23 @@ def main(argv):
     if copy:
         window.say(copy)                                      # a test copy next to the real Zygote: said once, in the Log
     if args.project and not panel:
-        window.guarded(functools.partial(open_then_show, window, splash, args.project))
+        eye.timed('open the project', functools.partial(window.guarded, functools.partial(open_then_show, window, splash, args.project)))
         if window.open_failed:
+            eye.end()
             return 1                                          # the error was shown by guarded: nothing is left on the screen
         if not core.is_review_run():
-            QTimer.singleShot(0, window, functools.partial(window.guarded, window.offer_core_update))      # a project behind the installed Zygote is offered the update, once per start
+            QTimer.singleShot(0, window, functools.partial(eye.timed, 'core update check', functools.partial(window.guarded, window.offer_core_update)))      # a project behind the installed Zygote is offered the update, once per start
     else:
+        eye.end()                                             # Z 2.20.25.71: a blank start shows the new-project panel (it may wait for the person): the eye must not stand over it
         QTimer.singleShot(0, lambda: window.guarded(functools.partial(start_blank, window, splash)))      # Z 2.19.126.50: a start with no project is a blank session (the new-project panel first); Z 2.19.126.98: BY ITSELF, the window shows after it
     if not core.is_review_run():
-        QTimer.singleShot(0, window, functools.partial(window.guarded, window.check_own_modules))      # Z 2.20.10 (Luis): Zygote's own modules are checked at every start; a missing one is logged and offered for install
+        QTimer.singleShot(0, window, functools.partial(eye.timed, 'own modules check', functools.partial(window.guarded, window.check_own_modules)))      # Z 2.20.10 (Luis): Zygote's own modules are checked at every start; a missing one is logged and offered for install
     if args.project and not panel and not core.is_review_run() and (args.chatbot or reopen_chatbot(args.project)):
-        QTimer.singleShot(0, window, functools.partial(window.guarded, window.open_chatbot))      # a restart that came from a press, or a window that was open when Zygote closed: the chat window comes back
+        QTimer.singleShot(0, window, functools.partial(eye.timed, 'chatbot window', functools.partial(window.guarded, window.open_chatbot)))      # a restart that came from a press, or a window that was open when Zygote closed: the chat window comes back
     if args.updated:
         QTimer.singleShot(0, window, functools.partial(window.show_toast, 'Update complete'))      # once, when the window is up
+        QTimer.singleShot(0, window, functools.partial(window.guarded_step, 'Setup after the core update', window.setup_after_core_update))      # Z 2.20.25.97 (Luis, IMPERATIVE): the restart after Update core runs Setup too, in the Console
+    QTimer.singleShot(0, window, eye.watch_chatbot)           # Z 2.20.25.71: queued after every start step: the eye goes when the chat page has loaded, or now when there is none
     return app.exec()
 
 
